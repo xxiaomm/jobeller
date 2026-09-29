@@ -1,4 +1,12 @@
+from typing import Literal
+from urllib.parse import urlparse
+
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+DEFAULT_SECRET_KEY = "dev-secret-key-change-me"
+DEFAULT_SCRAPER_API_KEY = "dev-scraper-key-change-me"
 
 
 class Settings(BaseSettings):
@@ -7,9 +15,18 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+asyncpg://jobell:jobell@localhost:5433/jobell"
     redis_url: str = "redis://localhost:6380/0"
     cors_origins: str = "http://localhost:3001"
+    app_env: Literal["development", "test", "production"] = "development"
 
-    secret_key: str = "dev-secret-key-change-me"
-    access_token_expire_minutes: int = 60 * 24 * 7
+    secret_key: str = DEFAULT_SECRET_KEY
+    scraper_api_key: str = DEFAULT_SCRAPER_API_KEY
+    access_token_expire_minutes: int = Field(default=60 * 24 * 7, gt=0)
+
+    login_rate_limit: int = Field(default=5, gt=0)
+    login_rate_window_seconds: int = Field(default=60, gt=0)
+    signup_rate_limit: int = Field(default=10, gt=0)
+    signup_rate_window_seconds: int = Field(default=60 * 60, gt=0)
+    oauth_rate_limit: int = Field(default=20, gt=0)
+    oauth_rate_window_seconds: int = Field(default=60, gt=0)
 
     google_client_id: str = ""
     google_client_secret: str = ""
@@ -20,6 +37,36 @@ class Settings(BaseSettings):
     @property
     def cors_origins_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def is_production(self) -> bool:
+        return self.app_env == "production"
+
+    @model_validator(mode="after")
+    def validate_production_security(self) -> "Settings":
+        if not self.is_production:
+            return self
+
+        errors: list[str] = []
+        if self.secret_key == DEFAULT_SECRET_KEY or len(self.secret_key.encode()) < 32:
+            errors.append("SECRET_KEY must be changed and contain at least 32 bytes")
+        if self.scraper_api_key == DEFAULT_SCRAPER_API_KEY or len(self.scraper_api_key.encode()) < 32:
+            errors.append("SCRAPER_API_KEY must be changed and contain at least 32 bytes")
+        if not self.google_client_id or not self.google_client_secret:
+            errors.append("GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are required")
+        if urlparse(self.redis_url).scheme not in {"redis", "rediss"}:
+            errors.append("REDIS_URL must use redis:// or rediss://")
+        if urlparse(self.google_redirect_uri).scheme != "https":
+            errors.append("GOOGLE_REDIRECT_URI must use HTTPS")
+        if urlparse(self.frontend_url).scheme != "https":
+            errors.append("FRONTEND_URL must use HTTPS")
+        if not self.cors_origins_list or "*" in self.cors_origins_list:
+            errors.append("CORS_ORIGINS must list explicit origins")
+        if any(urlparse(origin).scheme != "https" for origin in self.cors_origins_list):
+            errors.append("every production CORS origin must use HTTPS")
+        if errors:
+            raise ValueError("Invalid production configuration: " + "; ".join(errors))
+        return self
 
 
 settings = Settings()

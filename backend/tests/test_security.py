@@ -1,0 +1,141 @@
+from __future__ import annotations
+
+from collections import defaultdict
+from urllib.parse import parse_qs, urlparse
+
+import httpx
+import pytest
+from fastapi import HTTPException, status
+from httpx import AsyncClient
+from pydantic import ValidationError
+
+from app.api.routes.auth import (
+    GOOGLE_TOKEN_URL,
+    GOOGLE_USERINFO_URL,
+    get_oauth_client,
+)
+from app.core.config import Settings, settings
+from app.core.rate_limit import get_rate_limiter
+from app.main import app
+
+
+class MemoryRateLimiter:
+    def __init__(self) -> None:
+        self.counts: defaultdict[tuple[str, str], int] = defaultdict(int)
+
+    async def check(self, scope: str, identity: str, limit: int, window_seconds: int) -> None:
+        key = (scope, identity.lower())
+        self.counts[key] += 1
+        if self.counts[key] > limit:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many attempts. Try again later.",
+                headers={"Retry-After": str(window_seconds)},
+            )
+
+    async def reset(self, scope: str, identity: str) -> None:
+        self.counts.pop((scope, identity.lower()), None)
+
+
+def production_settings(**overrides: str) -> dict[str, str]:
+    values = {
+        "app_env": "production",
+        "secret_key": "s" * 32,
+        "scraper_api_key": "a" * 32,
+        "google_client_id": "google-client",
+        "google_client_secret": "google-secret",
+        "google_redirect_uri": "https://api.example.com/api/auth/google/callback",
+        "frontend_url": "https://jobs.example.com",
+        "cors_origins": "https://jobs.example.com",
+    }
+    values.update(overrides)
+    return values
+
+
+def test_production_configuration_rejects_default_or_insecure_values() -> None:
+    with pytest.raises(ValidationError, match="SECRET_KEY must be changed"):
+        Settings(_env_file=None, **production_settings(secret_key="dev-secret-key-change-me"))
+
+    with pytest.raises(ValidationError, match="GOOGLE_REDIRECT_URI must use HTTPS"):
+        Settings(
+            _env_file=None,
+            **production_settings(google_redirect_uri="http://api.example.com/callback"),
+        )
+
+    configured = Settings(_env_file=None, **production_settings())
+    assert configured.is_production is True
+
+
+@pytest.mark.asyncio
+async def test_google_oauth_state_is_bound_to_one_browser_session(client: AsyncClient) -> None:
+    missing_cookie = await client.get(
+        "/api/auth/google/callback",
+        params={"code": "unused", "state": "not-from-this-browser"},
+    )
+    assert missing_cookie.status_code == 400
+
+    login = await client.get("/api/auth/google/login")
+    assert login.status_code == 307
+    assert "httponly" in login.headers["set-cookie"].lower()
+    state_value = parse_qs(urlparse(login.headers["location"]).query)["state"][0]
+
+    mismatch = await client.get(
+        "/api/auth/google/callback",
+        params={"code": "unused", "state": state_value + "tampered"},
+    )
+    assert mismatch.status_code == 400
+
+    def google_response(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == GOOGLE_TOKEN_URL:
+            return httpx.Response(200, json={"access_token": "google-access-token"})
+        if str(request.url) == GOOGLE_USERINFO_URL:
+            return httpx.Response(
+                200,
+                json={"sub": "google-user-1", "email": "google@example.com", "name": "Google User"},
+            )
+        return httpx.Response(404)
+
+    async def override_oauth_client():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(google_response)) as oauth_client:
+            yield oauth_client
+
+    app.dependency_overrides[get_oauth_client] = override_oauth_client
+    callback = await client.get(
+        "/api/auth/google/callback",
+        params={"code": "valid-code", "state": state_value},
+    )
+    assert callback.status_code == 307
+    assert callback.headers["location"].startswith(f"{settings.frontend_url}/auth/callback#")
+    assert "max-age=0" in callback.headers["set-cookie"].lower()
+
+    replay = await client.get(
+        "/api/auth/google/callback",
+        params={"code": "valid-code", "state": state_value},
+    )
+    assert replay.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_login_is_rate_limited_by_ip_and_identity(client: AsyncClient, monkeypatch) -> None:
+    await client.post(
+        "/api/auth/signup",
+        json={"email": "limited@example.com", "password": "password123"},
+    )
+    limiter = MemoryRateLimiter()
+    app.dependency_overrides[get_rate_limiter] = lambda: limiter
+    monkeypatch.setattr(settings, "login_rate_limit", 2)
+    monkeypatch.setattr(settings, "login_rate_window_seconds", 60)
+
+    for _ in range(2):
+        response = await client.post(
+            "/api/auth/login",
+            data={"username": "limited@example.com", "password": "wrong-password"},
+        )
+        assert response.status_code == 401
+
+    limited = await client.post(
+        "/api/auth/login",
+        data={"username": "limited@example.com", "password": "wrong-password"},
+    )
+    assert limited.status_code == 429
+    assert limited.headers["Retry-After"] == "60"

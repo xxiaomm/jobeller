@@ -46,7 +46,7 @@ email as soon as a new job matches.
   usable API, or have strong anti-bot protection.
 
 ### Data relay / queue — Redis
-*(infrastructure is ready in docker-compose, business logic not wired up yet)*
+*(used for authentication rate limits; notification queue logic is not wired up yet)*
 
 - The standard choice for caching, message queues and rate limiting. Newly scraped
   jobs get pushed onto a Redis queue and consumed by a notification service that
@@ -84,6 +84,7 @@ email as soon as a new job matches.
 | `scraper/` — hourly scheduled fetching for all configured companies | ✅ Done |
 | `scraper/` — persistent run statistics (counts, duration, failures) | ✅ Done |
 | `backend/` — mark missing jobs inactive after a complete company sync | ✅ Done |
+| Production config validation, protected job writes, OAuth state binding, auth rate limits | ✅ Done |
 | Core regression tests — login, filters, favorites, sync, and URL state | ✅ Done |
 | `scraper/` — Playwright/Scrapy engine for non-API career sites | ⏳ Not started |
 | Saved searches, Redis notification worker, and email delivery | ⏳ Not started |
@@ -103,7 +104,7 @@ email as soon as a new job matches.
 
 1. **Start the database and Redis.** This reads `docker-compose.yml` and boots two
    containers — `jobeller-postgres-1` (the app's database, exposed on host port
-   `5433`) and `jobeller-redis-1` (exposed on `6380`, not used by any code yet but
+   `5433`) and `jobeller-redis-1` (authentication rate limits, exposed on `6380`, and
    ready for the future notification queue). Data is kept in the `pgdata` Docker
    volume, so it survives container restarts.
 
@@ -125,7 +126,7 @@ email as soon as a new job matches.
    > (`pypi-remote`) — `uv sync` will use it automatically.
 
 3. **Copy the env file.** `app/core/config.py` reads `backend/.env` for settings like
-   `DATABASE_URL`/`REDIS_URL`/`CORS_ORIGINS`.
+   `DATABASE_URL`/`REDIS_URL`/`CORS_ORIGINS` and authentication secrets.
 
    ```bash
    cp ../.env.example .env
@@ -148,6 +149,18 @@ email as soon as a new job matches.
    4. Make sure `FRONTEND_URL` in `.env` matches the port the frontend actually runs
       on (`http://localhost:3001` by default) — the backend redirects here after a
       successful Google login.
+
+   `SECRET_KEY` signs user tokens and OAuth state. `SCRAPER_API_KEY` protects job
+   creation and synchronization; the scraper sends the same value through its
+   `JOBELLER_API_KEY` environment variable. Development defaults work locally. For
+   production, set `APP_ENV=production` and generate independent values of at least
+   32 bytes, for example with `openssl rand -hex 32`. Production startup rejects
+   default or short secrets, missing Google credentials, non-HTTPS frontend/callback
+   URLs, wildcard CORS, and non-HTTPS CORS origins.
+
+   Login, signup, and Google OAuth initiation are rate-limited through Redis. If
+   Redis is unavailable, development remains usable; production authentication
+   returns `503` so the protection cannot be silently bypassed.
 
 4. **Run database migrations.** This connects to the Postgres container from step 1
    and applies every migration under `backend/migrations/versions/` in order —
@@ -261,8 +274,9 @@ included — so no browser automation is needed for these.
    safe — jobs are upserted by `(source, external_id)`, so nothing gets duplicated;
    jobs missing from a complete company snapshot are marked inactive.
 
-   By default the scraper targets `http://localhost:8001`; set `JOBELLER_API_URL` to
-   point it elsewhere.
+   By default the scraper targets `http://localhost:8001` and uses the matching local
+   development service key. Set `JOBELLER_API_URL` to point it elsewhere and
+   `JOBELLER_API_KEY` to the backend's `SCRAPER_API_KEY` value.
 
 4. **Run the hourly scheduler** to fetch every company configured in
    `scraper/app/companies.py`. It runs one fetch immediately on startup and then
@@ -299,15 +313,17 @@ included — so no browser automation is needed for these.
   `location`, `min_years`, `max_years`, `education`, `posted_after`, `posted_before`,
   `is_active`, plus pagination via `page`/`page_size`
 - `GET /api/jobs/{id}` — job detail
-- `POST /api/jobs` — create a job (for admin tooling)
+- `POST /api/jobs` — create a job (for admin tooling); requires the service Bearer key
 - `POST /api/jobs/sync` — bulk upsert jobs by `(source, external_id)`; used by
   `scraper/` to idempotently re-run fetches. Pass `company` with the complete
-  snapshot so jobs that disappeared from that company's source are marked inactive.
+  snapshot so jobs that disappeared from that company's source are marked inactive;
+  requires `Authorization: Bearer <SCRAPER_API_KEY>`.
 - `POST /api/auth/signup` / `POST /api/auth/login` — email + password auth, returns a
   JWT `access_token`
 - `GET /api/auth/google/login` — redirects to Google's OAuth consent screen
 - `GET /api/auth/google/callback` — Google's redirect target; on success, redirects
-  the browser to `{FRONTEND_URL}/auth/callback#access_token=...`
+  the browser to `{FRONTEND_URL}/auth/callback#access_token=...`; the signed OAuth
+  state must match the short-lived, HttpOnly browser cookie created by `/google/login`
 - `GET /api/auth/me` — current user, requires `Authorization: Bearer <token>`
 - `GET /api/favorites` — current user's saved jobs, requires authentication
 - `POST /api/favorites/{job_id}` / `DELETE /api/favorites/{job_id}` — save or remove

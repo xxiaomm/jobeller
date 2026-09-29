@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 import httpx
 
 from app.companies import GREENHOUSE_COMPANIES
-from app.config import API_URL
+from app.config import API_KEY, API_URL
 from app.sources.greenhouse import fetch_board_jobs, to_job_payload
 from app.stats import CompanyScrapeStats, ScrapeRunStats, print_recent_stats, save_run_stats
 
@@ -19,6 +19,7 @@ def run(board_token: str, company_name: str) -> dict[str, int]:
     response = httpx.post(
         f"{API_URL}/api/jobs/sync",
         json={"source": "greenhouse", "company": company_name, "jobs": jobs},
+        headers={"Authorization": f"Bearer {API_KEY}"},
         timeout=30,
     )
     response.raise_for_status()

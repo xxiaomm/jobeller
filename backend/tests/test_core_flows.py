@@ -6,6 +6,9 @@ import pytest
 from httpx import AsyncClient
 
 
+SERVICE_HEADERS = {"Authorization": "Bearer test-scraper-key-that-is-at-least-32-bytes"}
+
+
 def job_payload(
     external_id: str,
     *,
@@ -70,11 +73,13 @@ async def test_job_filters_return_only_matching_jobs(client: AsyncClient) -> Non
     sync = await client.post(
         "/api/jobs/sync",
         json={"source": "test", "company": "Acme", "jobs": [jobs[0]]},
+        headers=SERVICE_HEADERS,
     )
     assert sync.status_code == 200
     sync = await client.post(
         "/api/jobs/sync",
         json={"source": "test", "company": "Other", "jobs": [jobs[1]]},
+        headers=SERVICE_HEADERS,
     )
     assert sync.status_code == 200
 
@@ -93,6 +98,7 @@ async def test_favorites_require_auth_and_can_be_added_and_removed(client: Async
     await client.post(
         "/api/jobs/sync",
         json={"source": "test", "company": "Acme", "jobs": [job_payload("favorite")]},
+        headers=SERVICE_HEADERS,
     )
     job = (await client.get("/api/jobs")).json()["items"][0]
 
@@ -123,6 +129,7 @@ async def test_sync_creates_updates_deactivates_and_reactivates_jobs(client: Asy
             "company": "Acme",
             "jobs": [job_payload("1"), job_payload("2", title="Designer")],
         },
+        headers=SERVICE_HEADERS,
     )
     assert first.json() == {"created": 2, "updated": 0, "deactivated": 0}
 
@@ -133,6 +140,7 @@ async def test_sync_creates_updates_deactivates_and_reactivates_jobs(client: Asy
             "company": "Acme",
             "jobs": [job_payload("1", title="Staff Software Engineer")],
         },
+        headers=SERVICE_HEADERS,
     )
     assert second.json() == {"created": 0, "updated": 1, "deactivated": 1}
     active_jobs = (await client.get("/api/jobs")).json()
@@ -146,6 +154,42 @@ async def test_sync_creates_updates_deactivates_and_reactivates_jobs(client: Asy
             "company": "Acme",
             "jobs": [job_payload("1", title="Staff Software Engineer"), job_payload("2", title="Designer")],
         },
+        headers=SERVICE_HEADERS,
     )
     assert third.json() == {"created": 0, "updated": 2, "deactivated": 0}
     assert (await client.get("/api/jobs")).json()["total"] == 2
+
+
+@pytest.mark.asyncio
+async def test_job_writes_require_service_credentials(client: AsyncClient) -> None:
+    payload = {"source": "test", "company": "Acme", "jobs": [job_payload("protected")]}
+
+    assert (await client.post("/api/jobs", json=job_payload("direct"))).status_code == 401
+    assert (await client.post("/api/jobs/sync", json=payload)).status_code == 401
+    assert (
+        await client.post(
+            "/api/jobs/sync",
+            json=payload,
+            headers={"Authorization": "Bearer wrong-key"},
+        )
+    ).status_code == 401
+
+    user_token = await create_user(client)
+    assert (
+        await client.post(
+            "/api/jobs/sync",
+            json=payload,
+            headers={"Authorization": f"Bearer {user_token}"},
+        )
+    ).status_code == 401
+
+    direct_create = await client.post(
+        "/api/jobs",
+        json=job_payload("direct"),
+        headers=SERVICE_HEADERS,
+    )
+    assert direct_create.status_code == 201
+
+    authorized = await client.post("/api/jobs/sync", json=payload, headers=SERVICE_HEADERS)
+    assert authorized.status_code == 200
+    assert authorized.json()["created"] == 1

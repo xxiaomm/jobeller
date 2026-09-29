@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import require_service_auth
 from app.db.session import get_db
 from app.models.job import Job
 from app.schemas.job import JobCreate, JobList, JobRead, JobSyncRequest, JobSyncResult
@@ -80,7 +81,11 @@ async def get_job(job_id: int, db: AsyncSession = Depends(get_db)) -> Job:
 
 
 @router.post("", response_model=JobRead, status_code=201)
-async def create_job(payload: JobCreate, db: AsyncSession = Depends(get_db)) -> Job:
+async def create_job(
+    payload: JobCreate,
+    _: None = Depends(require_service_auth),
+    db: AsyncSession = Depends(get_db),
+) -> Job:
     job = Job(**payload.model_dump())
     db.add(job)
     await db.commit()
@@ -89,7 +94,11 @@ async def create_job(payload: JobCreate, db: AsyncSession = Depends(get_db)) -> 
 
 
 @router.post("/sync", response_model=JobSyncResult)
-async def sync_jobs(payload: JobSyncRequest, db: AsyncSession = Depends(get_db)) -> JobSyncResult:
+async def sync_jobs(
+    payload: JobSyncRequest,
+    _: None = Depends(require_service_auth),
+    db: AsyncSession = Depends(get_db),
+) -> JobSyncResult:
     # A scraper run represents a complete snapshot for one company.  The company
     # field is required for empty snapshots; without it we must not deactivate
     # unrelated jobs from the same source.
