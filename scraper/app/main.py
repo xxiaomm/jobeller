@@ -14,11 +14,16 @@ SCHEDULE_INTERVAL_SECONDS = 60 * 60
 
 def run(board_token: str, company_name: str) -> dict[str, int]:
     raw_jobs = fetch_board_jobs(board_token)
-    jobs = [to_job_payload(raw_job, company_name) for raw_job in raw_jobs]
+    jobs = [to_job_payload(raw_job, company_name, board_token) for raw_job in raw_jobs]
 
     response = httpx.post(
         f"{API_URL}/api/jobs/sync",
-        json={"source": "greenhouse", "company": company_name, "jobs": jobs},
+        json={
+            "source": "greenhouse",
+            "source_scope": board_token,
+            "company": company_name,
+            "jobs": jobs,
+        },
         headers={"Authorization": f"Bearer {API_KEY}"},
         timeout=30,
     )

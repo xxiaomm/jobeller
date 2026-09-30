@@ -46,9 +46,12 @@ def fetch_board_jobs(board_token: str) -> list[dict[str, Any]]:
     return response.json()["jobs"]
 
 
-def to_job_payload(raw_job: dict[str, Any], company_name: str) -> dict[str, Any]:
+def to_job_payload(
+    raw_job: dict[str, Any], company_name: str, board_token: str
+) -> dict[str, Any]:
     return {
         "source": "greenhouse",
+        "source_scope": board_token,
         "external_id": str(raw_job["id"]),
         "company": company_name,
         "title": raw_job["title"],

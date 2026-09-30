@@ -99,20 +99,11 @@ async def sync_jobs(
     _: None = Depends(require_service_auth),
     db: AsyncSession = Depends(get_db),
 ) -> JobSyncResult:
-    # A scraper run represents a complete snapshot for one company.  The company
-    # field is required for empty snapshots; without it we must not deactivate
-    # unrelated jobs from the same source.
-    company = payload.company
-    if company is None and payload.jobs:
-        companies = {job.company for job in payload.jobs}
-        if len(companies) == 1:
-            company = companies.pop()
-
-    if not payload.jobs and company is None:
-        return JobSyncResult(created=0, updated=0)
-
     external_ids = [job.external_id for job in payload.jobs]
-    existing_jobs_stmt = select(Job).where(Job.source == payload.source)
+    existing_jobs_stmt = select(Job).where(
+        Job.source == payload.source,
+        Job.source_scope == payload.source_scope,
+    )
     if external_ids:
         existing_jobs_stmt = existing_jobs_stmt.where(Job.external_id.in_(external_ids))
     existing_jobs = (await db.execute(existing_jobs_stmt)).scalars().all()
@@ -125,7 +116,6 @@ async def sync_jobs(
 
     for item in payload.jobs:
         data = item.model_dump()
-        data["source"] = payload.source
         existing_job = existing_by_external_id.get(item.external_id)
         if existing_job is not None:
             for field, value in data.items():
@@ -137,18 +127,17 @@ async def sync_jobs(
             db.add(Job(**data))
             created += 1
 
-    if company is not None:
-        stale_stmt = select(Job).where(
-            Job.source == payload.source,
-            Job.company == company,
-            Job.is_active.is_(True),
-        )
-        if external_ids:
-            stale_stmt = stale_stmt.where(Job.external_id.not_in(external_ids))
-        stale_jobs = (await db.execute(stale_stmt)).scalars().all()
-        for stale_job in stale_jobs:
-            stale_job.is_active = False
-            deactivated += 1
+    stale_stmt = select(Job).where(
+        Job.source == payload.source,
+        Job.source_scope == payload.source_scope,
+        Job.is_active.is_(True),
+    )
+    if external_ids:
+        stale_stmt = stale_stmt.where(Job.external_id.not_in(external_ids))
+    stale_jobs = (await db.execute(stale_stmt)).scalars().all()
+    for stale_job in stale_jobs:
+        stale_job.is_active = False
+        deactivated += 1
 
     await db.commit()
     return JobSyncResult(created=created, updated=updated, deactivated=deactivated)

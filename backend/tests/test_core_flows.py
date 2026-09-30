@@ -13,13 +13,16 @@ SERVICE_HEADERS = {"Authorization": "Bearer test-scraper-key-that-is-at-least-32
 def job_payload(
     external_id: str,
     *,
+    source: str = "test",
+    source_scope: str = "acme",
     company: str = "Acme",
     title: str = "Software Engineer",
     location: str = "Remote",
     salary_max: int | None = 180_000,
 ) -> dict[str, Any]:
     return {
-        "source": "test",
+        "source": source,
+        "source_scope": source_scope,
         "external_id": external_id,
         "company": company,
         "title": title,
@@ -108,17 +111,28 @@ async def test_email_signup_requires_verification_before_login(client: AsyncClie
 async def test_job_filters_return_only_matching_jobs(client: AsyncClient) -> None:
     jobs = [
         job_payload("1", company="Acme", title="Senior Backend Engineer", salary_max=220_000),
-        job_payload("2", company="Other", title="Product Designer", salary_max=150_000),
+        job_payload(
+            "2",
+            source_scope="other",
+            company="Other",
+            title="Product Designer",
+            salary_max=150_000,
+        ),
     ]
     sync = await client.post(
         "/api/jobs/sync",
-        json={"source": "test", "company": "Acme", "jobs": [jobs[0]]},
+        json={"source": "test", "source_scope": "acme", "company": "Acme", "jobs": [jobs[0]]},
         headers=SERVICE_HEADERS,
     )
     assert sync.status_code == 200
     sync = await client.post(
         "/api/jobs/sync",
-        json={"source": "test", "company": "Other", "jobs": [jobs[1]]},
+        json={
+            "source": "test",
+            "source_scope": "other",
+            "company": "Other",
+            "jobs": [jobs[1]],
+        },
         headers=SERVICE_HEADERS,
     )
     assert sync.status_code == 200
@@ -137,7 +151,12 @@ async def test_job_filters_return_only_matching_jobs(client: AsyncClient) -> Non
 async def test_favorites_require_auth_and_can_be_added_and_removed(client: AsyncClient, email_sender) -> None:
     await client.post(
         "/api/jobs/sync",
-        json={"source": "test", "company": "Acme", "jobs": [job_payload("favorite")]},
+        json={
+            "source": "test",
+            "source_scope": "acme",
+            "company": "Acme",
+            "jobs": [job_payload("favorite")],
+        },
         headers=SERVICE_HEADERS,
     )
     job = (await client.get("/api/jobs")).json()["items"][0]
@@ -166,6 +185,7 @@ async def test_sync_creates_updates_deactivates_and_reactivates_jobs(client: Asy
         "/api/jobs/sync",
         json={
             "source": "test",
+            "source_scope": "acme",
             "company": "Acme",
             "jobs": [job_payload("1"), job_payload("2", title="Designer")],
         },
@@ -177,6 +197,7 @@ async def test_sync_creates_updates_deactivates_and_reactivates_jobs(client: Asy
         "/api/jobs/sync",
         json={
             "source": "test",
+            "source_scope": "acme",
             "company": "Acme",
             "jobs": [job_payload("1", title="Staff Software Engineer")],
         },
@@ -191,6 +212,7 @@ async def test_sync_creates_updates_deactivates_and_reactivates_jobs(client: Asy
         "/api/jobs/sync",
         json={
             "source": "test",
+            "source_scope": "acme",
             "company": "Acme",
             "jobs": [job_payload("1", title="Staff Software Engineer"), job_payload("2", title="Designer")],
         },
@@ -202,7 +224,12 @@ async def test_sync_creates_updates_deactivates_and_reactivates_jobs(client: Asy
 
 @pytest.mark.asyncio
 async def test_job_writes_require_service_credentials(client: AsyncClient, email_sender) -> None:
-    payload = {"source": "test", "company": "Acme", "jobs": [job_payload("protected")]}
+    payload = {
+        "source": "test",
+        "source_scope": "acme",
+        "company": "Acme",
+        "jobs": [job_payload("protected")],
+    }
 
     assert (await client.post("/api/jobs", json=job_payload("direct"))).status_code == 401
     assert (await client.post("/api/jobs/sync", json=payload)).status_code == 401
@@ -233,3 +260,90 @@ async def test_job_writes_require_service_credentials(client: AsyncClient, email
     authorized = await client.post("/api/jobs/sync", json=payload, headers=SERVICE_HEADERS)
     assert authorized.status_code == 200
     assert authorized.json()["created"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("outer", "job"),
+    [
+        ({"company": "Acme"}, {"company": "Other"}),
+        ({"source": "test"}, {"source": "other"}),
+        ({"source_scope": "acme"}, {"source_scope": "other"}),
+    ],
+)
+async def test_sync_rejects_inconsistent_snapshot_without_writes(
+    client: AsyncClient,
+    outer: dict[str, str],
+    job: dict[str, str],
+) -> None:
+    initial = {
+        "source": "test",
+        "source_scope": "acme",
+        "company": "Acme",
+        "jobs": [job_payload("keep-1"), job_payload("keep-2")],
+    }
+    seeded = await client.post("/api/jobs/sync", json=initial, headers=SERVICE_HEADERS)
+    assert seeded.status_code == 200
+
+    inconsistent = {
+        "source": "test",
+        "source_scope": "acme",
+        "company": "Acme",
+        "jobs": [job_payload("foreign", **job)],
+        **outer,
+    }
+    response = await client.post("/api/jobs/sync", json=inconsistent, headers=SERVICE_HEADERS)
+    assert response.status_code == 422
+
+    active = (await client.get("/api/jobs", params={"page_size": 100})).json()
+    assert active["total"] == 2
+    assert {item["external_id"] for item in active["items"]} == {"keep-1", "keep-2"}
+
+
+@pytest.mark.asyncio
+async def test_sync_rejects_duplicate_external_ids_without_writes(client: AsyncClient) -> None:
+    response = await client.post(
+        "/api/jobs/sync",
+        json={
+            "source": "test",
+            "source_scope": "acme",
+            "company": "Acme",
+            "jobs": [job_payload("duplicate"), job_payload("duplicate", title="Other")],
+        },
+        headers=SERVICE_HEADERS,
+    )
+    assert response.status_code == 422
+    assert (await client.get("/api/jobs")).json()["total"] == 0
+
+
+@pytest.mark.asyncio
+async def test_empty_sync_deactivates_only_matching_source_scope(client: AsyncClient) -> None:
+    for scope, company, external_id in [
+        ("board-a", "Shared Name", "a"),
+        ("board-b", "Shared Name", "b"),
+    ]:
+        response = await client.post(
+            "/api/jobs/sync",
+            json={
+                "source": "test",
+                "source_scope": scope,
+                "company": company,
+                "jobs": [job_payload(external_id, source_scope=scope, company=company)],
+            },
+            headers=SERVICE_HEADERS,
+        )
+        assert response.status_code == 200
+
+    emptied = await client.post(
+        "/api/jobs/sync",
+        json={
+            "source": "test",
+            "source_scope": "board-a",
+            "company": "Renamed Company",
+            "jobs": [],
+        },
+        headers=SERVICE_HEADERS,
+    )
+    assert emptied.json() == {"created": 0, "updated": 0, "deactivated": 1}
+    active = (await client.get("/api/jobs")).json()
+    assert [item["external_id"] for item in active["items"]] == ["b"]

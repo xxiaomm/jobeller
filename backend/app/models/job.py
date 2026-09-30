@@ -9,11 +9,19 @@ from app.db.base import Base
 
 class Job(Base):
     __tablename__ = "jobs"
-    __table_args__ = (UniqueConstraint("source", "external_id", name="uq_job_source_external_id"),)
+    __table_args__ = (
+        UniqueConstraint(
+            "source",
+            "source_scope",
+            "external_id",
+            name="uq_job_source_scope_external_id",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
 
     source: Mapped[str] = mapped_column(String(50), index=True)
+    source_scope: Mapped[str] = mapped_column(String(255))
     external_id: Mapped[str] = mapped_column(String(255))
 
     company: Mapped[str] = mapped_column(String(255), index=True)

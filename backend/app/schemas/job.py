@@ -1,13 +1,16 @@
 from datetime import datetime
 from typing import List, Optional
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class JobBase(BaseModel):
-    source: str
-    external_id: str
-    company: str
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    source: str = Field(min_length=1, max_length=50)
+    source_scope: str = Field(min_length=1, max_length=255)
+    external_id: str = Field(min_length=1, max_length=255)
+    company: str = Field(min_length=1, max_length=255)
     title: str
     level: Optional[str] = None
     location: Optional[str] = None
@@ -29,7 +32,7 @@ class JobCreate(JobBase):
 
 
 class JobRead(JobBase):
-    model_config = ConfigDict(from_attributes=True)
+    model_config = ConfigDict(from_attributes=True, str_strip_whitespace=True)
 
     id: int
     first_seen_at: datetime
@@ -46,10 +49,27 @@ class JobList(BaseModel):
 
 
 class JobSyncRequest(BaseModel):
-    source: str
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    source: str = Field(min_length=1, max_length=50)
+    source_scope: str = Field(min_length=1, max_length=255)
+    company: str = Field(min_length=1, max_length=255)
     jobs: List[JobCreate]
-    # Identifies the complete source/company snapshot, including when it is empty.
-    company: Optional[str] = None
+
+    @model_validator(mode="after")
+    def validate_snapshot(self) -> "JobSyncRequest":
+        external_ids: set[str] = set()
+        for job in self.jobs:
+            if job.source != self.source:
+                raise ValueError("every job source must match the snapshot source")
+            if job.source_scope != self.source_scope:
+                raise ValueError("every job source_scope must match the snapshot source_scope")
+            if job.company != self.company:
+                raise ValueError("every job company must match the snapshot company")
+            if job.external_id in external_ids:
+                raise ValueError("external_id values must be unique within a snapshot")
+            external_ids.add(job.external_id)
+        return self
 
 
 class JobSyncResult(BaseModel):
