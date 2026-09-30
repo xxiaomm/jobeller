@@ -87,6 +87,7 @@ email as soon as a new job matches.
 | Sync snapshot validation and stable per-board source scopes | ✅ Done |
 | Atomic job upserts, per-board sync locking, and stale snapshot rejection | ✅ Done |
 | Production config validation, protected job writes, OAuth state binding, auth rate limits | ✅ Done |
+| Revocable sessions with short access tokens and rotating HttpOnly refresh cookies | ✅ Done |
 | Core regression tests — login, filters, favorites, sync, and URL state | ✅ Done |
 | `scraper/` — Playwright/Scrapy engine for non-API career sites | ⏳ Not started |
 | Saved searches, Redis notification worker, and email delivery | ⏳ Not started |
@@ -177,7 +178,8 @@ email as soon as a new job matches.
 
 4. **Run database migrations.** This connects to the Postgres container from step 1
    and applies every migration under `backend/migrations/versions/` in order —
-   currently seven migrations, which create the jobs, users, and favorites tables,
+   currently eight migrations, which create the jobs, users, favorites, and auth
+   session tables,
    add salary and visa fields, add email verification/session versioning, and add
    stable source scopes and snapshot state for reliable job synchronization.
 
@@ -186,6 +188,10 @@ email as soon as a new job matches.
    that already contain both Google and password credentials keep Google access but
    have the old password removed because the previous automatic merge could not prove
    who created it.
+
+   Migration `0008` introduces server-side sessions. Access tokens issued before this
+   release do not contain a session ID and are rejected, so existing users must sign
+   in once after deployment.
 
    ```bash
    cd backend
@@ -349,13 +355,19 @@ included — so no browser automation is needed for these.
   verification email; it does not create a login session
 - `GET /api/auth/verify-email` / `POST /api/auth/resend-verification` — complete or
   restart email verification
-- `POST /api/auth/login` — email + password login for verified accounts, returning a
-  versioned JWT `access_token`
+- `POST /api/auth/login` — email + password login for verified accounts; returns a
+  15-minute JWT access token and sets a rotating HttpOnly refresh cookie backed by a
+  revocable server-side session. The frontend keeps the access token only in memory.
+- `POST /api/auth/refresh` — rotates the HttpOnly refresh token and returns a new
+  short-lived access token
+- `POST /api/auth/logout` — revokes the current server-side session and deletes the
+  refresh cookie; access tokens from that session immediately stop working
 - `GET /api/auth/google/login` — redirects to Google's OAuth consent screen
 - `POST /api/auth/google/link` — starts explicit Google linking for the current user
-- `GET /api/auth/google/callback` — Google's redirect target; on success, redirects
-  the browser to `{FRONTEND_URL}/auth/callback#access_token=...`; the signed OAuth
-  state must match the short-lived, HttpOnly browser cookie created by `/google/login`
+- `GET /api/auth/google/callback` — Google's redirect target; on success, creates the
+  same cookie-backed session and redirects to `{FRONTEND_URL}/auth/callback` without
+  putting credentials in the URL. The signed OAuth state must match the short-lived,
+  HttpOnly browser cookie created by `/google/login`.
 - `GET /api/auth/me` — current user, requires `Authorization: Bearer <token>`
 - `GET /api/favorites` — current user's saved jobs, requires authentication
 - `POST /api/favorites/{job_id}` / `DELETE /api/favorites/{job_id}` — save or remove

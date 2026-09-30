@@ -37,7 +37,7 @@ function LoginContent() {
         body,
       });
       const data = await response.json();
-      login(data.access_token);
+      await login(data.access_token);
       router.push("/");
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Something went wrong");

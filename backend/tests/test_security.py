@@ -8,7 +8,7 @@ import httpx
 import jwt
 import pytest
 from fastapi import HTTPException, status
-from httpx import AsyncClient
+from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
 
 from app.api.routes.auth import (
@@ -19,6 +19,7 @@ from app.api.routes.auth import (
 from app.core.config import Settings, settings
 from app.core.rate_limit import get_rate_limiter
 from app.main import app
+from app.services.sessions import REFRESH_COOKIE_NAME
 
 
 class MemoryRateLimiter:
@@ -65,6 +66,12 @@ def test_production_configuration_rejects_default_or_insecure_values() -> None:
         Settings(
             _env_file=None,
             **production_settings(google_redirect_uri="http://api.example.com/callback"),
+        )
+
+    with pytest.raises(ValidationError, match="ACCESS_TOKEN_EXPIRE_MINUTES"):
+        Settings(
+            _env_file=None,
+            **production_settings(access_token_expire_minutes="31"),
         )
 
     configured = Settings(_env_file=None, **production_settings())
@@ -132,8 +139,9 @@ async def test_google_oauth_state_is_bound_to_one_browser_session(client: AsyncC
         params={"code": "valid-code", "state": state_value},
     )
     assert callback.status_code == 307
-    assert callback.headers["location"].startswith(f"{settings.frontend_url}/auth/callback#")
-    assert "max-age=0" in callback.headers["set-cookie"].lower()
+    assert callback.headers["location"] == f"{settings.frontend_url}/auth/callback"
+    assert "access_token" not in callback.headers["location"]
+    assert "httponly" in callback.headers["set-cookie"].lower()
 
     replay = await client.get(
         "/api/auth/google/callback",
@@ -180,8 +188,9 @@ async def test_google_reclaims_unverified_preregistration_and_removes_password(
         params={"code": "valid-code", "state": state_value},
     )
     assert callback.status_code == 307
-    fragment = parse_qs(urlparse(callback.headers["location"]).fragment)
-    google_token = fragment["access_token"][0]
+    refreshed = await client.post("/api/auth/refresh")
+    assert refreshed.status_code == 200
+    google_token = refreshed.json()["access_token"]
 
     attacker_login = await client.post(
         "/api/auth/login",
@@ -196,6 +205,74 @@ async def test_google_reclaims_unverified_preregistration_and_removes_password(
     assert me.status_code == 200
     assert me.json()["google_linked"] is True
     assert me.json()["password_enabled"] is False
+
+
+@pytest.mark.asyncio
+async def test_refresh_rotates_cookie_and_logout_revokes_access_token(
+    client: AsyncClient,
+    email_sender,
+) -> None:
+    email = "sessions@example.com"
+    await client.post(
+        "/api/auth/signup",
+        json={"email": email, "password": "password123"},
+    )
+    verification = urlparse(email_sender.verification_urls[email][-1])
+    await client.get(f"{verification.path}?{verification.query}")
+
+    login = await client.post(
+        "/api/auth/login",
+        data={"username": email, "password": "password123"},
+    )
+    assert login.status_code == 200
+    original_access_token = login.json()["access_token"]
+    access_claims = jwt.decode(
+        original_access_token,
+        settings.secret_key,
+        algorithms=["HS256"],
+    )
+    assert access_claims["type"] == "access"
+    assert access_claims["exp"] - access_claims["iat"] <= 15 * 60
+    assert access_claims["sid"]
+    original_refresh_token = client.cookies.get(REFRESH_COOKIE_NAME)
+    assert original_refresh_token
+    cookie_header = login.headers["set-cookie"].lower()
+    assert "httponly" in cookie_header
+    assert "samesite=lax" in cookie_header
+    assert login.headers["cache-control"] == "no-store"
+
+    refreshed = await client.post("/api/auth/refresh")
+    assert refreshed.status_code == 200
+    rotated_refresh_token = client.cookies.get(REFRESH_COOKIE_NAME)
+    assert rotated_refresh_token
+    assert rotated_refresh_token != original_refresh_token
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+        headers={"Cookie": f"{REFRESH_COOKIE_NAME}={original_refresh_token}"},
+    ) as replay_client:
+        replay = await replay_client.post("/api/auth/refresh")
+    assert replay.status_code == 401
+
+    refreshed_access_token = refreshed.json()["access_token"]
+    assert (
+        await client.get(
+            "/api/auth/me",
+            headers={"Authorization": f"Bearer {refreshed_access_token}"},
+        )
+    ).status_code == 200
+
+    logged_out = await client.post("/api/auth/logout")
+    assert logged_out.status_code == 204
+    assert "max-age=0" in logged_out.headers["set-cookie"].lower()
+    for access_token in (original_access_token, refreshed_access_token):
+        rejected = await client.get(
+            "/api/auth/me",
+            headers={"Authorization": f"Bearer {access_token}"},
+        )
+        assert rejected.status_code == 401
+    assert (await client.post("/api/auth/refresh")).status_code == 401
 
 
 @pytest.mark.asyncio

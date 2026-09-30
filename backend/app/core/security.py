@@ -21,16 +21,26 @@ def verify_password(password: str, hashed_password: str) -> bool:
     return bcrypt.checkpw(password.encode("utf-8"), hashed_password.encode("utf-8"))
 
 
-def create_access_token(user_id: int, auth_version: int) -> str:
-    expire = datetime.now(timezone.utc) + timedelta(minutes=settings.access_token_expire_minutes)
-    payload = {"sub": str(user_id), "ver": auth_version, "exp": expire}
+def create_access_token(user_id: int, auth_version: int, session_id: str) -> str:
+    now = datetime.now(timezone.utc)
+    expire = now + timedelta(minutes=settings.access_token_expire_minutes)
+    payload = {
+        "sub": str(user_id),
+        "ver": auth_version,
+        "sid": session_id,
+        "type": "access",
+        "iat": now,
+        "exp": expire,
+    }
     return jwt.encode(payload, settings.secret_key, algorithm=ALGORITHM)
 
 
-def decode_access_token(token: str) -> tuple[int, int]:
+def decode_access_token(token: str) -> tuple[int, int, str]:
     try:
         payload = jwt.decode(token, settings.secret_key, algorithms=[ALGORITHM])
-        return int(payload["sub"]), int(payload["ver"])
+        if payload.get("type") != "access":
+            raise ValueError("Invalid token type")
+        return int(payload["sub"]), int(payload["ver"]), str(payload["sid"])
     except (InvalidTokenError, KeyError, TypeError, ValueError) as exc:
         raise ValueError("Invalid or expired token") from exc
 

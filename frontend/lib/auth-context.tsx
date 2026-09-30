@@ -5,12 +5,11 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
 } from "react";
 
 import { apiFetch } from "@/lib/api";
-
-const TOKEN_STORAGE_KEY = "jobeller_access_token";
 
 type User = {
   id: number;
@@ -27,69 +26,97 @@ type AuthContextValue = {
   token: string | null;
   user: User | null;
   isLoading: boolean;
-  login: (token: string) => void;
-  logout: () => void;
+  login: (token: string) => Promise<void>;
+  refreshSession: () => Promise<boolean>;
+  logout: () => Promise<void>;
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
+const ACCESS_TOKEN_REFRESH_INTERVAL_MS = 10 * 60 * 1000;
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const refreshInFlight = useRef<Promise<boolean> | null>(null);
+  const sessionGeneration = useRef(0);
 
-  useEffect(() => {
-    // One-time read of client-only storage to hydrate initial state; can't be a
-    // lazy useState initializer since localStorage isn't available during SSR.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setToken(localStorage.getItem(TOKEN_STORAGE_KEY));
-  }, []);
-
-  useEffect(() => {
-    if (token === null) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setUser(null);
-      setIsLoading(false);
-      return;
-    }
-
-    let cancelled = false;
-    setIsLoading(true);
-
-    apiFetch("/api/auth/me", { token })
-      .then((response) => response.json())
-      .then((data) => {
-        if (!cancelled) setUser(data);
-      })
-      .catch(() => {
-        if (!cancelled) {
-          localStorage.removeItem(TOKEN_STORAGE_KEY);
-          setToken(null);
-          setUser(null);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setIsLoading(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [token]);
-
-  const login = useCallback((newToken: string) => {
-    localStorage.setItem(TOKEN_STORAGE_KEY, newToken);
-    setToken(newToken);
-  }, []);
-
-  const logout = useCallback(() => {
-    localStorage.removeItem(TOKEN_STORAGE_KEY);
+  const clearSession = useCallback(() => {
     setToken(null);
     setUser(null);
   }, []);
 
+  const establishSession = useCallback(async (newToken: string, generation: number) => {
+    const response = await apiFetch("/api/auth/me", { token: newToken });
+    const currentUser = await response.json();
+    if (sessionGeneration.current !== generation) return false;
+    setToken(newToken);
+    setUser(currentUser);
+    return true;
+  }, []);
+
+  const refreshSession = useCallback(() => {
+    if (refreshInFlight.current) return refreshInFlight.current;
+
+    const generation = sessionGeneration.current;
+    const request = (async () => {
+      setIsLoading(true);
+      try {
+        const response = await apiFetch("/api/auth/refresh", { method: "POST" });
+        const data = await response.json();
+        return await establishSession(data.access_token, generation);
+      } catch {
+        if (sessionGeneration.current === generation) clearSession();
+        return false;
+      } finally {
+        if (sessionGeneration.current === generation) setIsLoading(false);
+        refreshInFlight.current = null;
+      }
+    })();
+    refreshInFlight.current = request;
+    return request;
+  }, [clearSession, establishSession]);
+
+  useEffect(() => {
+    void refreshSession();
+  }, [refreshSession]);
+
+  useEffect(() => {
+    if (!token) return;
+    const timeout = window.setTimeout(() => {
+      void refreshSession();
+    }, ACCESS_TOKEN_REFRESH_INTERVAL_MS);
+    return () => window.clearTimeout(timeout);
+  }, [token, refreshSession]);
+
+  const login = useCallback(
+    async (newToken: string) => {
+      const generation = ++sessionGeneration.current;
+      setIsLoading(true);
+      try {
+        await establishSession(newToken, generation);
+      } finally {
+        if (sessionGeneration.current === generation) setIsLoading(false);
+      }
+    },
+    [establishSession],
+  );
+
+  const logout = useCallback(async () => {
+    sessionGeneration.current += 1;
+    clearSession();
+    setIsLoading(false);
+    try {
+      await apiFetch("/api/auth/logout", { method: "POST" });
+    } catch {
+      // Local auth state is still cleared if the server is temporarily unreachable.
+    }
+  }, [clearSession]);
+
   return (
-    <AuthContext.Provider value={{ token, user, isLoading, login, logout }}>
+    <AuthContext.Provider
+      value={{ token, user, isLoading, login, refreshSession, logout }}
+    >
       {children}
     </AuthContext.Provider>
   );

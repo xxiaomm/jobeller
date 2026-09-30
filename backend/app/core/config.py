@@ -19,7 +19,8 @@ class Settings(BaseSettings):
 
     secret_key: str = DEFAULT_SECRET_KEY
     scraper_api_key: str = DEFAULT_SCRAPER_API_KEY
-    access_token_expire_minutes: int = Field(default=60 * 24 * 7, gt=0)
+    access_token_expire_minutes: int = Field(default=15, gt=0)
+    refresh_token_expire_days: int = Field(default=30, gt=0, le=90)
 
     login_rate_limit: int = Field(default=5, gt=0)
     login_rate_window_seconds: int = Field(default=60, gt=0)
@@ -61,6 +62,8 @@ class Settings(BaseSettings):
             errors.append("SECRET_KEY must be changed and contain at least 32 bytes")
         if self.scraper_api_key == DEFAULT_SCRAPER_API_KEY or len(self.scraper_api_key.encode()) < 32:
             errors.append("SCRAPER_API_KEY must be changed and contain at least 32 bytes")
+        if self.access_token_expire_minutes > 30:
+            errors.append("ACCESS_TOKEN_EXPIRE_MINUTES must not exceed 30 in production")
         if not self.google_client_id or not self.google_client_secret:
             errors.append("GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are required")
         if urlparse(self.redis_url).scheme not in {"redis", "rediss"}:

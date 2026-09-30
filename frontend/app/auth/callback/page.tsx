@@ -7,17 +7,13 @@ import { useAuth } from "@/lib/auth-context";
 
 export default function AuthCallbackPage() {
   const router = useRouter();
-  const { login } = useAuth();
+  const { refreshSession } = useAuth();
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.hash.slice(1));
-    const accessToken = params.get("access_token");
-
-    if (accessToken) {
-      login(accessToken);
-    }
-    router.replace("/");
-  }, [login, router]);
+    void refreshSession().then((authenticated) => {
+      router.replace(authenticated ? "/" : "/login");
+    });
+  }, [refreshSession, router]);
 
   return (
     <main className="flex flex-1 items-center justify-center p-6">
