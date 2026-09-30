@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import secrets
 from datetime import datetime, timedelta, timezone
 
@@ -19,30 +21,61 @@ def verify_password(password: str, hashed_password: str) -> bool:
     return bcrypt.checkpw(password.encode("utf-8"), hashed_password.encode("utf-8"))
 
 
-def create_access_token(user_id: int) -> str:
+def create_access_token(user_id: int, auth_version: int) -> str:
     expire = datetime.now(timezone.utc) + timedelta(minutes=settings.access_token_expire_minutes)
-    payload = {"sub": str(user_id), "exp": expire}
+    payload = {"sub": str(user_id), "ver": auth_version, "exp": expire}
     return jwt.encode(payload, settings.secret_key, algorithm=ALGORITHM)
 
 
-def decode_access_token(token: str) -> int:
+def decode_access_token(token: str) -> tuple[int, int]:
     try:
         payload = jwt.decode(token, settings.secret_key, algorithms=[ALGORITHM])
-        return int(payload["sub"])
-    except (InvalidTokenError, KeyError, ValueError) as exc:
+        return int(payload["sub"]), int(payload["ver"])
+    except (InvalidTokenError, KeyError, TypeError, ValueError) as exc:
         raise ValueError("Invalid or expired token") from exc
 
 
-def create_oauth_state() -> str:
+def create_oauth_state(
+    purpose: str = "oauth_login",
+    user_id: int | None = None,
+    auth_version: int | None = None,
+) -> str:
     expire = datetime.now(timezone.utc) + timedelta(minutes=OAUTH_STATE_EXPIRE_MINUTES)
-    payload = {"nonce": secrets.token_urlsafe(16), "exp": expire, "purpose": "oauth_state"}
+    payload = {"nonce": secrets.token_urlsafe(16), "exp": expire, "purpose": purpose}
+    if user_id is not None:
+        payload["user_id"] = user_id
+    if auth_version is not None:
+        payload["ver"] = auth_version
     return jwt.encode(payload, settings.secret_key, algorithm=ALGORITHM)
 
 
-def verify_oauth_state(state: str) -> None:
+def verify_oauth_state(state: str) -> dict:
     try:
         payload = jwt.decode(state, settings.secret_key, algorithms=[ALGORITHM])
     except InvalidTokenError as exc:
         raise ValueError("Invalid or expired OAuth state") from exc
-    if payload.get("purpose") != "oauth_state":
+    if payload.get("purpose") not in {"oauth_login", "oauth_link"}:
         raise ValueError("Invalid OAuth state")
+    return payload
+
+
+def create_email_verification_token(user_id: int, email: str, auth_version: int) -> str:
+    expire = datetime.now(timezone.utc) + timedelta(hours=settings.email_verification_expire_hours)
+    payload = {
+        "sub": str(user_id),
+        "email": email,
+        "ver": auth_version,
+        "exp": expire,
+        "purpose": "email_verification",
+    }
+    return jwt.encode(payload, settings.secret_key, algorithm=ALGORITHM)
+
+
+def decode_email_verification_token(token: str) -> tuple[int, str, int]:
+    try:
+        payload = jwt.decode(token, settings.secret_key, algorithms=[ALGORITHM])
+        if payload.get("purpose") != "email_verification":
+            raise ValueError("Invalid verification token")
+        return int(payload["sub"]), str(payload["email"]), int(payload["ver"])
+    except (InvalidTokenError, KeyError, TypeError, ValueError) as exc:
+        raise ValueError("Invalid or expired verification token") from exc

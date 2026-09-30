@@ -47,6 +47,7 @@ export async function apiFetch(
 
   const response = await fetch(`${API_URL}${path}`, {
     ...rest,
+    credentials: "include",
     headers: {
       ...headers,
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -63,6 +64,12 @@ export async function apiFetch(
 
 export function googleLoginUrl(): string {
   return `${API_URL}/api/auth/google/login`;
+}
+
+export async function startGoogleLink(token: string): Promise<string> {
+  const response = await apiFetch("/api/auth/google/link", { method: "POST", token });
+  const data = await response.json();
+  return data.authorization_url;
 }
 
 const FILTER_PARAM_NAMES: Record<keyof JobFilters, string> = {

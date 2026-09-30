@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urlparse
 
 import pytest
 from httpx import AsyncClient
@@ -29,18 +30,57 @@ def job_payload(
     }
 
 
-async def create_user(client: AsyncClient, email: str = "user@example.com") -> str:
+async def create_user(
+    client: AsyncClient,
+    email_sender,
+    email: str = "user@example.com",
+) -> str:
     response = await client.post(
         "/api/auth/signup",
         json={"email": email, "password": "password123", "full_name": "Test User"},
     )
     assert response.status_code == 201
-    return response.json()["access_token"]
+    assert "access_token" not in response.json()
+
+    verification_url = email_sender.verification_urls[email][-1]
+    parsed = urlparse(verification_url)
+    verified = await client.get(f"{parsed.path}?{parsed.query}")
+    assert verified.status_code == 307
+
+    login = await client.post(
+        "/api/auth/login",
+        data={"username": email, "password": "password123"},
+    )
+    assert login.status_code == 200
+    return login.json()["access_token"]
 
 
 @pytest.mark.asyncio
-async def test_email_signup_login_and_current_user(client: AsyncClient) -> None:
-    signup_token = await create_user(client)
+async def test_email_signup_requires_verification_before_login(client: AsyncClient, email_sender) -> None:
+    signup = await client.post(
+        "/api/auth/signup",
+        json={"email": "user@example.com", "password": "password123", "full_name": "Test User"},
+    )
+    assert signup.status_code == 201
+    assert "access_token" not in signup.json()
+
+    blocked = await client.post(
+        "/api/auth/login",
+        data={"username": "user@example.com", "password": "password123"},
+    )
+    assert blocked.status_code == 403
+
+    verification_url = email_sender.verification_urls["user@example.com"][-1]
+    parsed = urlparse(verification_url)
+    assert (await client.get(f"{parsed.path}?{parsed.query}")).status_code == 307
+    assert (await client.get(f"{parsed.path}?{parsed.query}")).status_code == 400
+
+    login = await client.post(
+        "/api/auth/login",
+        data={"username": "user@example.com", "password": "password123"},
+    )
+    assert login.status_code == 200
+    signup_token = login.json()["access_token"]
 
     me = await client.get(
         "/api/auth/me",
@@ -50,12 +90,12 @@ async def test_email_signup_login_and_current_user(client: AsyncClient) -> None:
     assert me.json()["email"] == "user@example.com"
     assert me.json()["auth_provider"] == "email"
 
-    login = await client.post(
+    second_login = await client.post(
         "/api/auth/login",
         data={"username": "user@example.com", "password": "password123"},
     )
-    assert login.status_code == 200
-    assert login.json()["access_token"]
+    assert second_login.status_code == 200
+    assert second_login.json()["access_token"]
 
     rejected = await client.post(
         "/api/auth/login",
@@ -94,7 +134,7 @@ async def test_job_filters_return_only_matching_jobs(client: AsyncClient) -> Non
 
 
 @pytest.mark.asyncio
-async def test_favorites_require_auth_and_can_be_added_and_removed(client: AsyncClient) -> None:
+async def test_favorites_require_auth_and_can_be_added_and_removed(client: AsyncClient, email_sender) -> None:
     await client.post(
         "/api/jobs/sync",
         json={"source": "test", "company": "Acme", "jobs": [job_payload("favorite")]},
@@ -105,7 +145,7 @@ async def test_favorites_require_auth_and_can_be_added_and_removed(client: Async
     unauthorized = await client.post(f"/api/favorites/{job['id']}")
     assert unauthorized.status_code == 401
 
-    token = await create_user(client)
+    token = await create_user(client, email_sender)
     headers = {"Authorization": f"Bearer {token}"}
     added = await client.post(f"/api/favorites/{job['id']}", headers=headers)
     assert added.status_code == 200
@@ -161,7 +201,7 @@ async def test_sync_creates_updates_deactivates_and_reactivates_jobs(client: Asy
 
 
 @pytest.mark.asyncio
-async def test_job_writes_require_service_credentials(client: AsyncClient) -> None:
+async def test_job_writes_require_service_credentials(client: AsyncClient, email_sender) -> None:
     payload = {"source": "test", "company": "Acme", "jobs": [job_payload("protected")]}
 
     assert (await client.post("/api/jobs", json=job_payload("direct"))).status_code == 401
@@ -174,7 +214,7 @@ async def test_job_writes_require_service_credentials(client: AsyncClient) -> No
         )
     ).status_code == 401
 
-    user_token = await create_user(client)
+    user_token = await create_user(client, email_sender)
     assert (
         await client.post(
             "/api/jobs/sync",

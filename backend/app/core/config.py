@@ -33,6 +33,15 @@ class Settings(BaseSettings):
     google_redirect_uri: str = "http://localhost:8001/api/auth/google/callback"
 
     frontend_url: str = "http://localhost:3001"
+    backend_url: str = "http://localhost:8001"
+
+    smtp_host: str = ""
+    smtp_port: int = Field(default=587, gt=0, le=65535)
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from_email: str = ""
+    smtp_starttls: bool = True
+    email_verification_expire_hours: int = Field(default=24, gt=0)
 
     @property
     def cors_origins_list(self) -> list[str]:
@@ -60,6 +69,10 @@ class Settings(BaseSettings):
             errors.append("GOOGLE_REDIRECT_URI must use HTTPS")
         if urlparse(self.frontend_url).scheme != "https":
             errors.append("FRONTEND_URL must use HTTPS")
+        if urlparse(self.backend_url).scheme != "https":
+            errors.append("BACKEND_URL must use HTTPS")
+        if not self.smtp_host or not self.smtp_from_email:
+            errors.append("SMTP_HOST and SMTP_FROM_EMAIL are required")
         if not self.cors_origins_list or "*" in self.cors_origins_list:
             errors.append("CORS_ORIGINS must list explicit origins")
         if any(urlparse(origin).scheme != "https" for origin in self.cors_origins_list):

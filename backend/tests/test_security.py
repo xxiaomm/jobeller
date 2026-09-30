@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlparse
 
 import httpx
+import jwt
 import pytest
 from fastapi import HTTPException, status
 from httpx import AsyncClient
@@ -46,7 +48,10 @@ def production_settings(**overrides: str) -> dict[str, str]:
         "google_client_secret": "google-secret",
         "google_redirect_uri": "https://api.example.com/api/auth/google/callback",
         "frontend_url": "https://jobs.example.com",
+        "backend_url": "https://api.example.com",
         "cors_origins": "https://jobs.example.com",
+        "smtp_host": "smtp.example.com",
+        "smtp_from_email": "noreply@example.com",
     }
     values.update(overrides)
     return values
@@ -64,6 +69,23 @@ def test_production_configuration_rejects_default_or_insecure_values() -> None:
 
     configured = Settings(_env_file=None, **production_settings())
     assert configured.is_production is True
+
+
+@pytest.mark.asyncio
+async def test_legacy_tokens_without_session_version_are_rejected(client: AsyncClient) -> None:
+    legacy_token = jwt.encode(
+        {
+            "sub": "1",
+            "exp": datetime.now(timezone.utc) + timedelta(minutes=5),
+        },
+        settings.secret_key,
+        algorithm="HS256",
+    )
+    response = await client.get(
+        "/api/auth/me",
+        headers={"Authorization": f"Bearer {legacy_token}"},
+    )
+    assert response.status_code == 401
 
 
 @pytest.mark.asyncio
@@ -91,7 +113,12 @@ async def test_google_oauth_state_is_bound_to_one_browser_session(client: AsyncC
         if str(request.url) == GOOGLE_USERINFO_URL:
             return httpx.Response(
                 200,
-                json={"sub": "google-user-1", "email": "google@example.com", "name": "Google User"},
+                json={
+                    "sub": "google-user-1",
+                    "email": "google@example.com",
+                    "email_verified": True,
+                    "name": "Google User",
+                },
             )
         return httpx.Response(404)
 
@@ -113,6 +140,134 @@ async def test_google_oauth_state_is_bound_to_one_browser_session(client: AsyncC
         params={"code": "valid-code", "state": state_value},
     )
     assert replay.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_google_reclaims_unverified_preregistration_and_removes_password(
+    client: AsyncClient,
+) -> None:
+    signup = await client.post(
+        "/api/auth/signup",
+        json={"email": "victim@example.com", "password": "attacker-password"},
+    )
+    assert signup.status_code == 201
+
+    login_start = await client.get("/api/auth/google/login")
+    state_value = parse_qs(urlparse(login_start.headers["location"]).query)["state"][0]
+
+    def google_response(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == GOOGLE_TOKEN_URL:
+            return httpx.Response(200, json={"access_token": "google-access-token"})
+        if str(request.url) == GOOGLE_USERINFO_URL:
+            return httpx.Response(
+                200,
+                json={
+                    "sub": "victim-google-sub",
+                    "email": "victim@example.com",
+                    "email_verified": True,
+                    "name": "Victim",
+                },
+            )
+        return httpx.Response(404)
+
+    async def override_oauth_client():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(google_response)) as oauth_client:
+            yield oauth_client
+
+    app.dependency_overrides[get_oauth_client] = override_oauth_client
+    callback = await client.get(
+        "/api/auth/google/callback",
+        params={"code": "valid-code", "state": state_value},
+    )
+    assert callback.status_code == 307
+    fragment = parse_qs(urlparse(callback.headers["location"]).fragment)
+    google_token = fragment["access_token"][0]
+
+    attacker_login = await client.post(
+        "/api/auth/login",
+        data={"username": "victim@example.com", "password": "attacker-password"},
+    )
+    assert attacker_login.status_code == 401
+
+    me = await client.get(
+        "/api/auth/me",
+        headers={"Authorization": f"Bearer {google_token}"},
+    )
+    assert me.status_code == 200
+    assert me.json()["google_linked"] is True
+    assert me.json()["password_enabled"] is False
+
+
+@pytest.mark.asyncio
+async def test_verified_password_account_requires_explicit_google_link(
+    client: AsyncClient,
+    email_sender,
+) -> None:
+    email = "owner@example.com"
+    await client.post(
+        "/api/auth/signup",
+        json={"email": email, "password": "password123"},
+    )
+    verification = urlparse(email_sender.verification_urls[email][-1])
+    await client.get(f"{verification.path}?{verification.query}")
+    password_login = await client.post(
+        "/api/auth/login",
+        data={"username": email, "password": "password123"},
+    )
+    password_token = password_login.json()["access_token"]
+
+    def google_response(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == GOOGLE_TOKEN_URL:
+            return httpx.Response(200, json={"access_token": "google-access-token"})
+        if str(request.url) == GOOGLE_USERINFO_URL:
+            return httpx.Response(
+                200,
+                json={
+                    "sub": "owner-google-sub",
+                    "email": email,
+                    "email_verified": True,
+                    "name": "Owner",
+                },
+            )
+        return httpx.Response(404)
+
+    async def override_oauth_client():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(google_response)) as oauth_client:
+            yield oauth_client
+
+    app.dependency_overrides[get_oauth_client] = override_oauth_client
+
+    login_start = await client.get("/api/auth/google/login")
+    login_state = parse_qs(urlparse(login_start.headers["location"]).query)["state"][0]
+    conflict = await client.get(
+        "/api/auth/google/callback",
+        params={"code": "valid-code", "state": login_state},
+    )
+    assert conflict.status_code == 307
+    assert "oauth_error=account_exists" in conflict.headers["location"]
+
+    link_start = await client.post(
+        "/api/auth/google/link",
+        headers={"Authorization": f"Bearer {password_token}"},
+    )
+    assert link_start.status_code == 200
+    continue_url = urlparse(link_start.json()["authorization_url"])
+    continued = await client.get(f"{continue_url.path}?{continue_url.query}")
+    assert continued.status_code == 307
+    link_state = parse_qs(urlparse(continued.headers["location"]).query)["state"][0]
+    linked = await client.get(
+        "/api/auth/google/callback",
+        params={"code": "valid-code", "state": link_state},
+    )
+    assert linked.status_code == 307
+    assert linked.headers["location"].endswith("/profile?google_linked=1")
+
+    me = await client.get(
+        "/api/auth/me",
+        headers={"Authorization": f"Bearer {password_token}"},
+    )
+    assert me.json()["google_linked"] is True
+    assert me.json()["password_enabled"] is True
 
 
 @pytest.mark.asyncio

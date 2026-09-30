@@ -76,7 +76,7 @@ email as soon as a new job matches.
 | Module | Status |
 | --- | --- |
 | `backend/` — FastAPI app, `Job` data model, filter API, Alembic migrations | ✅ Done |
-| `backend/` — email signup/login + Google OAuth | ✅ Done |
+| `backend/` — verified email signup/login + safe Google OAuth account linking | ✅ Done |
 | `frontend/` — Next.js auth pages (signup/login/Google OAuth callback) | ✅ Done |
 | `frontend/` — job list, URL-synced filters, pagination, and job details | ✅ Done |
 | `frontend/` + `backend/` — user profile and job favorites | ✅ Done |
@@ -150,13 +150,24 @@ email as soon as a new job matches.
       on (`http://localhost:3001` by default) — the backend redirects here after a
       successful Google login.
 
+   Email/password registration now requires email verification. Configure
+   `BACKEND_URL` to the public backend origin and set `SMTP_HOST`, `SMTP_PORT`, and
+   `SMTP_FROM_EMAIL` (plus SMTP credentials when required). In development, leaving
+   `SMTP_HOST` empty writes the verification link to the backend log. Production
+   startup requires SMTP configuration.
+
+   Google login only creates a new account or reclaims an unverified pre-registration;
+   reclaiming removes its unknown password and revokes older sessions. If the email
+   already belongs to a verified password account, the user must log in first and use
+   **Link Google account** on the profile page.
+
    `SECRET_KEY` signs user tokens and OAuth state. `SCRAPER_API_KEY` protects job
    creation and synchronization; the scraper sends the same value through its
    `JOBELLER_API_KEY` environment variable. Development defaults work locally. For
    production, set `APP_ENV=production` and generate independent values of at least
    32 bytes, for example with `openssl rand -hex 32`. Production startup rejects
-   default or short secrets, missing Google credentials, non-HTTPS frontend/callback
-   URLs, wildcard CORS, and non-HTTPS CORS origins.
+   default or short secrets, missing Google or SMTP settings, non-HTTPS frontend,
+   backend, or callback URLs, wildcard CORS, and non-HTTPS CORS origins.
 
    Login, signup, and Google OAuth initiation are rate-limited through Redis. If
    Redis is unavailable, development remains usable; production authentication
@@ -164,8 +175,14 @@ email as soon as a new job matches.
 
 4. **Run database migrations.** This connects to the Postgres container from step 1
    and applies every migration under `backend/migrations/versions/` in order —
-   currently four migrations, which create the jobs, users, and favorites tables and
-   add salary and visa fields.
+   currently five migrations, which create the jobs, users, and favorites tables,
+   add salary and visa fields, and add email verification/session versioning.
+
+   Migration `0005` intentionally invalidates legacy JWTs. Existing password-only
+   users must request email verification before logging in again. Existing accounts
+   that already contain both Google and password credentials keep Google access but
+   have the old password removed because the previous automatic merge could not prove
+   who created it.
 
    ```bash
    cd backend
@@ -318,9 +335,14 @@ included — so no browser automation is needed for these.
   `scraper/` to idempotently re-run fetches. Pass `company` with the complete
   snapshot so jobs that disappeared from that company's source are marked inactive;
   requires `Authorization: Bearer <SCRAPER_API_KEY>`.
-- `POST /api/auth/signup` / `POST /api/auth/login` — email + password auth, returns a
-  JWT `access_token`
+- `POST /api/auth/signup` — creates an unverified email/password account and sends a
+  verification email; it does not create a login session
+- `GET /api/auth/verify-email` / `POST /api/auth/resend-verification` — complete or
+  restart email verification
+- `POST /api/auth/login` — email + password login for verified accounts, returning a
+  versioned JWT `access_token`
 - `GET /api/auth/google/login` — redirects to Google's OAuth consent screen
+- `POST /api/auth/google/link` — starts explicit Google linking for the current user
 - `GET /api/auth/google/callback` — Google's redirect target; on success, redirects
   the browser to `{FRONTEND_URL}/auth/callback#access_token=...`; the signed OAuth
   state must match the short-lived, HttpOnly browser cookie created by `/google/login`

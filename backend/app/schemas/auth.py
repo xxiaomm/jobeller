@@ -18,6 +18,21 @@ class UserRead(BaseModel):
     full_name: Optional[str] = None
     created_at: datetime
     auth_provider: str
+    email_verified: bool
+    google_linked: bool
+    password_enabled: bool
+
+
+class Message(BaseModel):
+    message: str
+
+
+class EmailRequest(BaseModel):
+    email: EmailStr
+
+
+class OAuthStart(BaseModel):
+    authorization_url: str
 
 
 class Token(BaseModel):

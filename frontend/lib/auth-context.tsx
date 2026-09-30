@@ -17,7 +17,10 @@ type User = {
   email: string;
   full_name: string | null;
   created_at: string;
-  auth_provider: "google" | "email";
+  auth_provider: "google" | "email" | "email+google";
+  email_verified: boolean;
+  google_linked: boolean;
+  password_enabled: boolean;
 };
 
 type AuthContextValue = {

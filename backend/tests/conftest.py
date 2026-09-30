@@ -1,5 +1,6 @@
 from collections.abc import AsyncGenerator
 
+import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -10,6 +11,7 @@ from app.core.rate_limit import get_rate_limiter
 from app.db.base import Base
 from app.db.session import get_db
 from app.main import app
+from app.services.email import get_email_sender
 
 
 class NoOpRateLimiter:
@@ -20,8 +22,21 @@ class NoOpRateLimiter:
         return None
 
 
+class FakeEmailSender:
+    def __init__(self) -> None:
+        self.verification_urls: dict[str, list[str]] = {}
+
+    async def send_verification(self, recipient: str, verification_url: str) -> None:
+        self.verification_urls.setdefault(recipient, []).append(verification_url)
+
+
+@pytest.fixture
+def email_sender() -> FakeEmailSender:
+    return FakeEmailSender()
+
+
 @pytest_asyncio.fixture
-async def client(monkeypatch) -> AsyncGenerator[AsyncClient, None]:
+async def client(monkeypatch, email_sender: FakeEmailSender) -> AsyncGenerator[AsyncClient, None]:
     monkeypatch.setattr(settings, "secret_key", "test-secret-key-that-is-at-least-32-bytes")
     monkeypatch.setattr(settings, "scraper_api_key", "test-scraper-key-that-is-at-least-32-bytes")
     engine = create_async_engine(
@@ -40,6 +55,7 @@ async def client(monkeypatch) -> AsyncGenerator[AsyncClient, None]:
 
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_rate_limiter] = lambda: NoOpRateLimiter()
+    app.dependency_overrides[get_email_sender] = lambda: email_sender
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as test_client:
         yield test_client
 

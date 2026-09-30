@@ -1,12 +1,14 @@
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
+import logging
 import secrets
+from collections.abc import AsyncGenerator
+from datetime import datetime, timezone
 from typing import Optional
 from urllib.parse import urlencode
 
 import httpx
-from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import select
@@ -17,14 +19,19 @@ from app.core.config import settings
 from app.core.rate_limit import RateLimiter, get_rate_limiter
 from app.core.security import (
     create_access_token,
+    create_email_verification_token,
     create_oauth_state,
+    decode_email_verification_token,
     hash_password,
     verify_oauth_state,
     verify_password,
 )
 from app.db.session import get_db
 from app.models.user import User
-from app.schemas.auth import Token, UserCreate, UserRead
+from app.schemas.auth import EmailRequest, Message, OAuthStart, Token, UserCreate, UserRead
+from app.services.email import EmailSender, get_email_sender
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -44,25 +51,62 @@ def client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
-@router.post("/signup", response_model=Token, status_code=status.HTTP_201_CREATED)
+def normalized_email(email: str) -> str:
+    return email.strip().lower()
+
+
+def google_authorization_url(state_value: str) -> str:
+    params = {
+        "client_id": settings.google_client_id,
+        "redirect_uri": settings.google_redirect_uri,
+        "response_type": "code",
+        "scope": "openid email profile",
+        "state": state_value,
+        "access_type": "online",
+        "prompt": "select_account",
+    }
+    return f"{GOOGLE_AUTH_URL}?{urlencode(params)}"
+
+
+def set_oauth_cookie(response: Response, state_value: str) -> None:
+    response.set_cookie(
+        OAUTH_STATE_COOKIE,
+        state_value,
+        max_age=OAUTH_STATE_MAX_AGE_SECONDS,
+        httponly=True,
+        secure=settings.is_production,
+        samesite="lax",
+        path="/api/auth/google",
+    )
+
+
+async def send_verification_email(user: User, sender: EmailSender) -> None:
+    token = create_email_verification_token(user.id, user.email, user.auth_version)
+    verification_url = f"{settings.backend_url}/api/auth/verify-email?{urlencode({'token': token})}"
+    await sender.send_verification(user.email, verification_url)
+
+
+@router.post("/signup", response_model=Message, status_code=status.HTTP_201_CREATED)
 async def signup(
     payload: UserCreate,
     request: Request,
     limiter: RateLimiter = Depends(get_rate_limiter),
     db: AsyncSession = Depends(get_db),
-) -> Token:
+    sender: EmailSender = Depends(get_email_sender),
+) -> Message:
     await limiter.check(
         "signup-ip",
         client_ip(request),
         settings.signup_rate_limit,
         settings.signup_rate_window_seconds,
     )
-    existing = await db.scalar(select(User).where(User.email == payload.email))
+    email = normalized_email(str(payload.email))
+    existing = await db.scalar(select(User).where(User.email == email))
     if existing is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email already registered")
 
     user = User(
-        email=payload.email,
+        email=email,
         hashed_password=hash_password(payload.password),
         full_name=payload.full_name,
     )
@@ -70,7 +114,71 @@ async def signup(
     await db.commit()
     await db.refresh(user)
 
-    return Token(access_token=create_access_token(user.id))
+    try:
+        await send_verification_email(user, sender)
+    except Exception as exc:
+        logger.exception("Failed to send signup verification email")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "Account created, but the verification email could not be sent. "
+                "Use resend verification to try again."
+            ),
+        ) from exc
+    return Message(message="Check your email to verify your account before logging in.")
+
+
+@router.post("/resend-verification", response_model=Message)
+async def resend_verification(
+    payload: EmailRequest,
+    request: Request,
+    limiter: RateLimiter = Depends(get_rate_limiter),
+    db: AsyncSession = Depends(get_db),
+    sender: EmailSender = Depends(get_email_sender),
+) -> Message:
+    await limiter.check(
+        "verification-ip",
+        client_ip(request),
+        settings.signup_rate_limit,
+        settings.signup_rate_window_seconds,
+    )
+    user = await db.scalar(
+        select(User).where(User.email == normalized_email(str(payload.email)))
+    )
+    if user is not None and user.email_verified_at is None:
+        try:
+            await send_verification_email(user, sender)
+        except Exception as exc:
+            logger.exception("Failed to resend verification email")
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Verification email could not be sent. Try again later.",
+            ) from exc
+    return Message(message="If the account needs verification, a new email has been sent.")
+
+
+@router.get("/verify-email")
+async def verify_email(token: str, db: AsyncSession = Depends(get_db)) -> RedirectResponse:
+    try:
+        user_id, email, auth_version = decode_email_verification_token(token)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    user = await db.get(User, user_id)
+    if (
+        user is None
+        or user.email != normalized_email(email)
+        or user.auth_version != auth_version
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expired verification token",
+        )
+    if user.email_verified_at is None:
+        user.email_verified_at = datetime.now(timezone.utc)
+        user.auth_version += 1
+        await db.commit()
+    return RedirectResponse(f"{settings.frontend_url}/login?verified=1")
 
 
 @router.post("/login", response_model=Token)
@@ -92,7 +200,8 @@ async def login(
         settings.login_rate_limit,
         settings.login_rate_window_seconds,
     )
-    user = await db.scalar(select(User).where(User.email == form_data.username))
+    email = normalized_email(form_data.username)
+    user = await db.scalar(select(User).where(User.email == email))
     if user is None or user.hashed_password is None or not verify_password(
         form_data.password, user.hashed_password
     ):
@@ -102,8 +211,14 @@ async def login(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    await limiter.reset("login-email", form_data.username)
-    return Token(access_token=create_access_token(user.id))
+    if user.email_verified_at is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Email not verified. Check your inbox or request a new verification email.",
+        )
+
+    await limiter.reset("login-email", email)
+    return Token(access_token=create_access_token(user.id, user.auth_version))
 
 
 @router.get("/google/login")
@@ -117,26 +232,45 @@ async def google_login(
         settings.oauth_rate_limit,
         settings.oauth_rate_window_seconds,
     )
-    state_value = create_oauth_state()
-    params = {
-        "client_id": settings.google_client_id,
-        "redirect_uri": settings.google_redirect_uri,
-        "response_type": "code",
-        "scope": "openid email profile",
-        "state": state_value,
-        "access_type": "online",
-        "prompt": "select_account",
-    }
-    response = RedirectResponse(f"{GOOGLE_AUTH_URL}?{urlencode(params)}")
-    response.set_cookie(
-        OAUTH_STATE_COOKIE,
-        state_value,
-        max_age=OAUTH_STATE_MAX_AGE_SECONDS,
-        httponly=True,
-        secure=settings.is_production,
-        samesite="lax",
-        path="/api/auth/google",
+    state_value = create_oauth_state("oauth_login")
+    response = RedirectResponse(google_authorization_url(state_value))
+    set_oauth_cookie(response, state_value)
+    return response
+
+
+@router.post("/google/link", response_model=OAuthStart)
+async def google_link(
+    current_user: User = Depends(get_current_user),
+    limiter: RateLimiter = Depends(get_rate_limiter),
+) -> OAuthStart:
+    await limiter.check(
+        "oauth-link-user",
+        str(current_user.id),
+        settings.oauth_rate_limit,
+        settings.oauth_rate_window_seconds,
     )
+    state_value = create_oauth_state(
+        "oauth_link",
+        current_user.id,
+        current_user.auth_version,
+    )
+    continue_url = (
+        f"{settings.backend_url}/api/auth/google/link/continue?"
+        f"{urlencode({'state': state_value})}"
+    )
+    return OAuthStart(authorization_url=continue_url)
+
+
+@router.get("/google/link/continue")
+async def google_link_continue(state: str) -> RedirectResponse:
+    try:
+        state_payload = verify_oauth_state(state)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    if state_payload.get("purpose") != "oauth_link":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid OAuth state")
+    response = RedirectResponse(google_authorization_url(state))
+    set_oauth_cookie(response, state)
     return response
 
 
@@ -154,7 +288,7 @@ async def google_callback(
             detail="OAuth state does not match this browser session",
         )
     try:
-        verify_oauth_state(state)
+        state_payload = verify_oauth_state(state)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
@@ -187,20 +321,78 @@ async def google_callback(
     userinfo = userinfo_response.json()
 
     google_sub = userinfo["sub"]
-    email = userinfo["email"]
+    email = normalized_email(userinfo["email"])
+    if userinfo.get("email_verified") is not True:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Google did not verify this email address",
+        )
+
+    if state_payload["purpose"] == "oauth_link":
+        user = await db.get(User, int(state_payload["user_id"]))
+        if (
+            user is None
+            or not user.is_active
+            or user.email != email
+            or user.auth_version != int(state_payload["ver"])
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Google account email must match the signed-in account",
+            )
+        google_owner = await db.scalar(select(User).where(User.google_sub == google_sub))
+        if google_owner is not None and google_owner.id != user.id:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This Google account is already linked to another user",
+            )
+        if user.google_sub is not None and user.google_sub != google_sub:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This account is already linked to a different Google account",
+            )
+        user.google_sub = google_sub
+        user.email_verified_at = user.email_verified_at or datetime.now(timezone.utc)
+        await db.commit()
+        response = RedirectResponse(f"{settings.frontend_url}/profile?google_linked=1")
+        response.delete_cookie(OAUTH_STATE_COOKIE, path="/api/auth/google")
+        return response
 
     user = await db.scalar(select(User).where(User.google_sub == google_sub))
     if user is None:
         user = await db.scalar(select(User).where(User.email == email))
         if user is not None:
+            if user.email_verified_at is not None:
+                response = RedirectResponse(
+                    f"{settings.frontend_url}/login?oauth_error=account_exists"
+                )
+                response.delete_cookie(OAUTH_STATE_COOKIE, path="/api/auth/google")
+                return response
+            # A verified Google identity may safely reclaim an unverified
+            # pre-registration, but the unknown password and old sessions must go.
             user.google_sub = google_sub
+            user.hashed_password = None
+            user.email_verified_at = datetime.now(timezone.utc)
+            user.auth_version += 1
+            if not user.full_name:
+                user.full_name = userinfo.get("name")
         else:
-            user = User(email=email, google_sub=google_sub, full_name=userinfo.get("name"))
+            user = User(
+                email=email,
+                google_sub=google_sub,
+                full_name=userinfo.get("name"),
+                email_verified_at=datetime.now(timezone.utc),
+            )
             db.add(user)
         await db.commit()
         await db.refresh(user)
+    elif not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account is disabled",
+        )
 
-    token = create_access_token(user.id)
+    token = create_access_token(user.id, user.auth_version)
     fragment = urlencode({"access_token": token, "token_type": "bearer"})
     response = RedirectResponse(f"{settings.frontend_url}/auth/callback#{fragment}")
     response.delete_cookie(OAUTH_STATE_COOKIE, path="/api/auth/google")
@@ -209,10 +401,19 @@ async def google_callback(
 
 @router.get("/me", response_model=UserRead)
 async def read_current_user(current_user: User = Depends(get_current_user)) -> UserRead:
+    if current_user.google_sub and current_user.hashed_password:
+        auth_provider = "email+google"
+    elif current_user.google_sub:
+        auth_provider = "google"
+    else:
+        auth_provider = "email"
     return UserRead(
         id=current_user.id,
         email=current_user.email,
         full_name=current_user.full_name,
         created_at=current_user.created_at,
-        auth_provider="google" if current_user.google_sub else "email",
+        auth_provider=auth_provider,
+        email_verified=current_user.email_verified_at is not None,
+        google_linked=current_user.google_sub is not None,
+        password_enabled=current_user.hashed_password is not None,
     )
