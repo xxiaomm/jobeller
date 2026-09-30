@@ -1,6 +1,18 @@
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8001";
 
-export class ApiError extends Error {}
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public readonly status: number,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+export function isAuthenticationError(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 401 || error.status === 403);
+}
 
 export type Job = {
   id: number;
@@ -56,7 +68,10 @@ export async function apiFetch(
 
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    throw new ApiError(body?.detail ?? `Request failed with status ${response.status}`);
+    throw new ApiError(
+      body?.detail ?? `Request failed with status ${response.status}`,
+      response.status,
+    );
   }
 
   return response;

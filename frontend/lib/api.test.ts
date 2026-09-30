@@ -1,11 +1,22 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  ApiError,
   filtersFromSearchParams,
   filtersToSearchParams,
+  isAuthenticationError,
   pageFromSearchParams,
   type JobFilters,
 } from "./api";
+
+describe("API errors", () => {
+  it("only treats explicit authentication responses as invalid sessions", () => {
+    expect(isAuthenticationError(new ApiError("Unauthorized", 401))).toBe(true);
+    expect(isAuthenticationError(new ApiError("Forbidden", 403))).toBe(true);
+    expect(isAuthenticationError(new ApiError("Server error", 500))).toBe(false);
+    expect(isAuthenticationError(new TypeError("Network unavailable"))).toBe(false);
+  });
+});
 
 describe("job list URL state", () => {
   it("round-trips all supported filters through the query string", () => {
