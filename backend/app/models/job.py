@@ -50,3 +50,14 @@ class Job(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+class JobSyncState(Base):
+    __tablename__ = "job_sync_states"
+
+    source: Mapped[str] = mapped_column(String(50), primary_key=True)
+    source_scope: Mapped[str] = mapped_column(String(255), primary_key=True)
+    latest_snapshot_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )

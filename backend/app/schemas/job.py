@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import List, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 
 class JobBase(BaseModel):
@@ -54,6 +54,7 @@ class JobSyncRequest(BaseModel):
     source: str = Field(min_length=1, max_length=50)
     source_scope: str = Field(min_length=1, max_length=255)
     company: str = Field(min_length=1, max_length=255)
+    snapshot_at: AwareDatetime
     jobs: List[JobCreate]
 
     @model_validator(mode="after")

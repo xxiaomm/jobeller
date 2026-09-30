@@ -85,6 +85,7 @@ email as soon as a new job matches.
 | `scraper/` — persistent run statistics (counts, duration, failures) | ✅ Done |
 | `backend/` — mark missing jobs inactive after a complete company sync | ✅ Done |
 | Sync snapshot validation and stable per-board source scopes | ✅ Done |
+| Atomic job upserts, per-board sync locking, and stale snapshot rejection | ✅ Done |
 | Production config validation, protected job writes, OAuth state binding, auth rate limits | ✅ Done |
 | Core regression tests — login, filters, favorites, sync, and URL state | ✅ Done |
 | `scraper/` — Playwright/Scrapy engine for non-API career sites | ⏳ Not started |
@@ -176,9 +177,9 @@ email as soon as a new job matches.
 
 4. **Run database migrations.** This connects to the Postgres container from step 1
    and applies every migration under `backend/migrations/versions/` in order —
-   currently six migrations, which create the jobs, users, and favorites tables,
+   currently seven migrations, which create the jobs, users, and favorites tables,
    add salary and visa fields, add email verification/session versioning, and add
-   stable source scopes for job synchronization.
+   stable source scopes and snapshot state for reliable job synchronization.
 
    Migration `0005` intentionally invalidates legacy JWTs. Existing password-only
    users must request email verification before logging in again. Existing accounts
@@ -336,10 +337,13 @@ included — so no browser automation is needed for these.
 - `POST /api/jobs` — create a job (for admin tooling); requires the service Bearer key
 - `POST /api/jobs/sync` — bulk upsert jobs by
   `(source, source_scope, external_id)`; used by `scraper/` to idempotently re-run
-  fetches. Pass `source`, stable `source_scope`, `company`, and the complete `jobs`
-  snapshot. Every nested job must match those three snapshot fields and external IDs
-  must be unique; inconsistent requests are rejected with `422` before any write.
-  Jobs absent from the same source scope are marked inactive. Requires
+  fetches. Pass `source`, stable `source_scope`, `company`, timezone-aware
+  `snapshot_at`, and the complete `jobs` snapshot. Every nested job must match the
+  three snapshot identity fields and external IDs must be unique; inconsistent
+  requests are rejected with `422` before any write. PostgreSQL atomically upserts
+  jobs and serializes each source scope. A snapshot older than the latest accepted
+  snapshot returns `409`, so a delayed run cannot overwrite newer data. Jobs absent
+  from the same source scope are marked inactive. Requires
   `Authorization: Bearer <SCRAPER_API_KEY>`.
 - `POST /api/auth/signup` — creates an unverified email/password account and sends a
   verification email; it does not create a login session

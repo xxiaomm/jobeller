@@ -8,6 +8,7 @@ from httpx import AsyncClient
 
 
 SERVICE_HEADERS = {"Authorization": "Bearer test-scraper-key-that-is-at-least-32-bytes"}
+SNAPSHOT_AT = "2026-09-29T12:00:00Z"
 
 
 def job_payload(
@@ -121,7 +122,13 @@ async def test_job_filters_return_only_matching_jobs(client: AsyncClient) -> Non
     ]
     sync = await client.post(
         "/api/jobs/sync",
-        json={"source": "test", "source_scope": "acme", "company": "Acme", "jobs": [jobs[0]]},
+        json={
+            "source": "test",
+            "source_scope": "acme",
+            "company": "Acme",
+            "snapshot_at": SNAPSHOT_AT,
+            "jobs": [jobs[0]],
+        },
         headers=SERVICE_HEADERS,
     )
     assert sync.status_code == 200
@@ -131,6 +138,7 @@ async def test_job_filters_return_only_matching_jobs(client: AsyncClient) -> Non
             "source": "test",
             "source_scope": "other",
             "company": "Other",
+            "snapshot_at": SNAPSHOT_AT,
             "jobs": [jobs[1]],
         },
         headers=SERVICE_HEADERS,
@@ -155,6 +163,7 @@ async def test_favorites_require_auth_and_can_be_added_and_removed(client: Async
             "source": "test",
             "source_scope": "acme",
             "company": "Acme",
+            "snapshot_at": SNAPSHOT_AT,
             "jobs": [job_payload("favorite")],
         },
         headers=SERVICE_HEADERS,
@@ -187,6 +196,7 @@ async def test_sync_creates_updates_deactivates_and_reactivates_jobs(client: Asy
             "source": "test",
             "source_scope": "acme",
             "company": "Acme",
+            "snapshot_at": SNAPSHOT_AT,
             "jobs": [job_payload("1"), job_payload("2", title="Designer")],
         },
         headers=SERVICE_HEADERS,
@@ -199,6 +209,7 @@ async def test_sync_creates_updates_deactivates_and_reactivates_jobs(client: Asy
             "source": "test",
             "source_scope": "acme",
             "company": "Acme",
+            "snapshot_at": SNAPSHOT_AT,
             "jobs": [job_payload("1", title="Staff Software Engineer")],
         },
         headers=SERVICE_HEADERS,
@@ -214,6 +225,7 @@ async def test_sync_creates_updates_deactivates_and_reactivates_jobs(client: Asy
             "source": "test",
             "source_scope": "acme",
             "company": "Acme",
+            "snapshot_at": SNAPSHOT_AT,
             "jobs": [job_payload("1", title="Staff Software Engineer"), job_payload("2", title="Designer")],
         },
         headers=SERVICE_HEADERS,
@@ -228,6 +240,7 @@ async def test_job_writes_require_service_credentials(client: AsyncClient, email
         "source": "test",
         "source_scope": "acme",
         "company": "Acme",
+        "snapshot_at": SNAPSHOT_AT,
         "jobs": [job_payload("protected")],
     }
 
@@ -280,6 +293,7 @@ async def test_sync_rejects_inconsistent_snapshot_without_writes(
         "source": "test",
         "source_scope": "acme",
         "company": "Acme",
+        "snapshot_at": SNAPSHOT_AT,
         "jobs": [job_payload("keep-1"), job_payload("keep-2")],
     }
     seeded = await client.post("/api/jobs/sync", json=initial, headers=SERVICE_HEADERS)
@@ -289,6 +303,7 @@ async def test_sync_rejects_inconsistent_snapshot_without_writes(
         "source": "test",
         "source_scope": "acme",
         "company": "Acme",
+        "snapshot_at": SNAPSHOT_AT,
         "jobs": [job_payload("foreign", **job)],
         **outer,
     }
@@ -308,6 +323,7 @@ async def test_sync_rejects_duplicate_external_ids_without_writes(client: AsyncC
             "source": "test",
             "source_scope": "acme",
             "company": "Acme",
+            "snapshot_at": SNAPSHOT_AT,
             "jobs": [job_payload("duplicate"), job_payload("duplicate", title="Other")],
         },
         headers=SERVICE_HEADERS,
@@ -328,6 +344,7 @@ async def test_empty_sync_deactivates_only_matching_source_scope(client: AsyncCl
                 "source": "test",
                 "source_scope": scope,
                 "company": company,
+                "snapshot_at": SNAPSHOT_AT,
                 "jobs": [job_payload(external_id, source_scope=scope, company=company)],
             },
             headers=SERVICE_HEADERS,
@@ -340,6 +357,7 @@ async def test_empty_sync_deactivates_only_matching_source_scope(client: AsyncCl
             "source": "test",
             "source_scope": "board-a",
             "company": "Renamed Company",
+            "snapshot_at": SNAPSHOT_AT,
             "jobs": [],
         },
         headers=SERVICE_HEADERS,
@@ -347,3 +365,39 @@ async def test_empty_sync_deactivates_only_matching_source_scope(client: AsyncCl
     assert emptied.json() == {"created": 0, "updated": 0, "deactivated": 1}
     active = (await client.get("/api/jobs")).json()
     assert [item["external_id"] for item in active["items"]] == ["b"]
+
+
+@pytest.mark.asyncio
+async def test_stale_snapshot_cannot_overwrite_newer_snapshot(client: AsyncClient) -> None:
+    newer = await client.post(
+        "/api/jobs/sync",
+        json={
+            "source": "test",
+            "source_scope": "acme",
+            "company": "Acme",
+            "snapshot_at": "2026-09-29T12:05:00Z",
+            "jobs": [job_payload("1"), job_payload("new-job")],
+        },
+        headers=SERVICE_HEADERS,
+    )
+    assert newer.status_code == 200
+
+    stale = await client.post(
+        "/api/jobs/sync",
+        json={
+            "source": "test",
+            "source_scope": "acme",
+            "company": "Acme",
+            "snapshot_at": "2026-09-29T12:00:00Z",
+            "jobs": [job_payload("1", title="Stale title")],
+        },
+        headers=SERVICE_HEADERS,
+    )
+    assert stale.status_code == 409
+
+    active = (await client.get("/api/jobs", params={"page_size": 100})).json()
+    assert active["total"] == 2
+    assert {item["external_id"] for item in active["items"]} == {"1", "new-job"}
+    assert next(item for item in active["items"] if item["external_id"] == "1")[
+        "title"
+    ] == "Software Engineer"

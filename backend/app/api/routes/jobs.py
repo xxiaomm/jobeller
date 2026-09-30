@@ -2,15 +2,33 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import require_service_auth
 from app.db.session import get_db
-from app.models.job import Job
+from app.models.job import Job, JobSyncState
 from app.schemas.job import JobCreate, JobList, JobRead, JobSyncRequest, JobSyncResult
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
+
+
+async def acquire_sync_lock(db: AsyncSession, source: str, source_scope: str) -> None:
+    """Serialize snapshots for one source scope for the life of this transaction."""
+    if db.get_bind().dialect.name == "postgresql":
+        lock_key = f"{len(source)}:{source}{source_scope}"
+        await db.execute(
+            select(func.pg_advisory_xact_lock(func.hashtextextended(lock_key, 0)))
+        )
+
+
+def normalize_database_datetime(value: datetime) -> datetime:
+    # SQLite drops timezone metadata in tests; PostgreSQL preserves it in production.
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value
 
 
 @router.get("", response_model=JobList)
@@ -99,33 +117,57 @@ async def sync_jobs(
     _: None = Depends(require_service_auth),
     db: AsyncSession = Depends(get_db),
 ) -> JobSyncResult:
-    external_ids = [job.external_id for job in payload.jobs]
-    existing_jobs_stmt = select(Job).where(
-        Job.source == payload.source,
-        Job.source_scope == payload.source_scope,
-    )
-    if external_ids:
-        existing_jobs_stmt = existing_jobs_stmt.where(Job.external_id.in_(external_ids))
-    existing_jobs = (await db.execute(existing_jobs_stmt)).scalars().all()
-    existing_by_external_id = {job.external_id: job for job in existing_jobs}
+    await acquire_sync_lock(db, payload.source, payload.source_scope)
 
-    created = 0
-    updated = 0
-    deactivated = 0
+    sync_state = await db.get(JobSyncState, (payload.source, payload.source_scope))
+    if sync_state is not None and payload.snapshot_at < normalize_database_datetime(
+        sync_state.latest_snapshot_at
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Snapshot is older than the latest accepted snapshot for this source scope",
+        )
+
+    external_ids = [job.external_id for job in payload.jobs]
+    if external_ids:
+        existing_jobs_stmt = select(Job.external_id).where(
+            Job.source == payload.source,
+            Job.source_scope == payload.source_scope,
+            Job.external_id.in_(external_ids),
+        )
+        existing_external_ids = set((await db.execute(existing_jobs_stmt)).scalars().all())
+    else:
+        existing_external_ids = set()
     now = datetime.now(timezone.utc)
 
-    for item in payload.jobs:
-        data = item.model_dump()
-        existing_job = existing_by_external_id.get(item.external_id)
-        if existing_job is not None:
-            for field, value in data.items():
-                setattr(existing_job, field, value)
-            existing_job.last_seen_at = now
-            existing_job.is_active = True
-            updated += 1
+    if payload.jobs:
+        values = []
+        for item in payload.jobs:
+            data = item.model_dump()
+            data.update(is_active=True, last_seen_at=now, updated_at=now)
+            values.append(data)
+
+        if db.get_bind().dialect.name == "postgresql":
+            insert_stmt = postgresql_insert(Job).values(values)
         else:
-            db.add(Job(**data))
-            created += 1
+            insert_stmt = sqlite_insert(Job).values(values)
+
+        excluded = insert_stmt.excluded
+        update_fields = {
+            field: getattr(excluded, field)
+            for field in JobCreate.model_fields
+            if field != "is_active"
+        }
+        update_fields.update(is_active=True, last_seen_at=now, updated_at=now)
+        await db.execute(
+            insert_stmt.on_conflict_do_update(
+                index_elements=[Job.source, Job.source_scope, Job.external_id],
+                set_=update_fields,
+            )
+        )
+
+    created = len(set(external_ids) - existing_external_ids)
+    updated_count = len(existing_external_ids)
 
     stale_stmt = select(Job).where(
         Job.source == payload.source,
@@ -134,10 +176,24 @@ async def sync_jobs(
     )
     if external_ids:
         stale_stmt = stale_stmt.where(Job.external_id.not_in(external_ids))
-    stale_jobs = (await db.execute(stale_stmt)).scalars().all()
-    for stale_job in stale_jobs:
-        stale_job.is_active = False
-        deactivated += 1
+    stale_ids = (await db.execute(stale_stmt.with_only_columns(Job.id))).scalars().all()
+    if stale_ids:
+        await db.execute(
+            update(Job)
+            .where(Job.id.in_(stale_ids))
+            .values(is_active=False, updated_at=now)
+        )
+
+    if sync_state is None:
+        db.add(
+            JobSyncState(
+                source=payload.source,
+                source_scope=payload.source_scope,
+                latest_snapshot_at=payload.snapshot_at,
+            )
+        )
+    else:
+        sync_state.latest_snapshot_at = payload.snapshot_at
 
     await db.commit()
-    return JobSyncResult(created=created, updated=updated, deactivated=deactivated)
+    return JobSyncResult(created=created, updated=updated_count, deactivated=len(stale_ids))

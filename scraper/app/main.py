@@ -13,6 +13,7 @@ SCHEDULE_INTERVAL_SECONDS = 60 * 60
 
 
 def run(board_token: str, company_name: str) -> dict[str, int]:
+    snapshot_at = datetime.now(timezone.utc).isoformat()
     raw_jobs = fetch_board_jobs(board_token)
     jobs = [to_job_payload(raw_job, company_name, board_token) for raw_job in raw_jobs]
 
@@ -22,6 +23,7 @@ def run(board_token: str, company_name: str) -> dict[str, int]:
             "source": "greenhouse",
             "source_scope": board_token,
             "company": company_name,
+            "snapshot_at": snapshot_at,
             "jobs": jobs,
         },
         headers={"Authorization": f"Bearer {API_KEY}"},
