@@ -1,3 +1,4 @@
+import argparse
 import sys
 import time
 from datetime import datetime, timezone
@@ -12,10 +13,17 @@ from app.stats import CompanyScrapeStats, ScrapeRunStats, print_recent_stats, sa
 SCHEDULE_INTERVAL_SECONDS = 60 * 60
 
 
-def run(board_token: str, company_name: str) -> dict[str, int]:
+def run(
+    board_token: str, company_name: str, *, allow_empty_snapshot: bool = False
+) -> dict[str, int]:
     snapshot_at = datetime.now(timezone.utc).isoformat()
     raw_jobs = fetch_board_jobs(board_token)
     jobs = [to_job_payload(raw_job, company_name, board_token) for raw_job in raw_jobs]
+    if not jobs and not allow_empty_snapshot:
+        raise ValueError(
+            "Empty snapshot blocked; existing jobs are unchanged. "
+            "After confirming the board has no jobs, rerun this company with --allow-empty-snapshot."
+        )
 
     response = httpx.post(
         f"{API_URL}/api/jobs/sync",
@@ -25,6 +33,7 @@ def run(board_token: str, company_name: str) -> dict[str, int]:
             "company": company_name,
             "snapshot_at": snapshot_at,
             "jobs": jobs,
+            "allow_empty_snapshot": allow_empty_snapshot,
         },
         headers={"Authorization": f"Bearer {API_KEY}"},
         timeout=30,
@@ -45,7 +54,11 @@ def run(board_token: str, company_name: str) -> dict[str, int]:
     }
 
 
-def run_companies(companies: list[tuple[str, str]]) -> ScrapeRunStats:
+def run_companies(
+    companies: list[tuple[str, str]], *, allow_empty_snapshot: bool = False
+) -> ScrapeRunStats:
+    if allow_empty_snapshot and len(companies) != 1:
+        raise ValueError("Empty snapshots can only be allowed for a single company")
     started_at = datetime.now(timezone.utc)
     run_started = time.perf_counter()
     company_results: list[CompanyScrapeStats] = []
@@ -53,7 +66,7 @@ def run_companies(companies: list[tuple[str, str]]) -> ScrapeRunStats:
     for board_token, company_name in companies:
         company_started = time.perf_counter()
         try:
-            counts = run(board_token, company_name)
+            counts = run(board_token, company_name, allow_empty_snapshot=allow_empty_snapshot)
             company_results.append(
                 CompanyScrapeStats(
                     company=company_name,
@@ -117,30 +130,44 @@ def run_on_schedule() -> None:
 
 
 def main() -> None:
-    if len(sys.argv) == 2 and sys.argv[1] == "--schedule":
+    parser = argparse.ArgumentParser(description="Sync complete Greenhouse board snapshots")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--schedule", action="store_true")
+    modes.add_argument("--all", action="store_true")
+    modes.add_argument("--stats", action="store_true")
+    parser.add_argument("board_token", nargs="?")
+    parser.add_argument("company_name", nargs="?")
+    parser.add_argument(
+        "--allow-empty-snapshot", action="store_true",
+        help="Allow zero jobs to deactivate this board's jobs; single-company runs only",
+    )
+    args = parser.parse_args()
+    bulk_mode = args.schedule or args.all or args.stats
+    if bulk_mode and (args.board_token or args.company_name or args.allow_empty_snapshot):
+        parser.error("bulk/stats modes cannot take company arguments or --allow-empty-snapshot")
+    if not bulk_mode and (not args.board_token or not args.company_name):
+        parser.error("provide both board_token and company_name")
+
+    if args.schedule:
         try:
             run_on_schedule()
         except KeyboardInterrupt:
             print("Stopping scraper schedule")
         return
 
-    if len(sys.argv) == 2 and sys.argv[1] == "--all":
+    if args.all:
         run_all()
         return
 
-    if len(sys.argv) == 2 and sys.argv[1] == "--stats":
+    if args.stats:
         print_recent_stats()
         return
 
-    if len(sys.argv) != 3:
-        print("Usage: uv run python -m app.main <greenhouse_board_token> <company_name>")
-        print("       uv run python -m app.main --all")
-        print("       uv run python -m app.main --schedule")
-        print("       uv run python -m app.main --stats")
+    stats = run_companies(
+        [(args.board_token, args.company_name)], allow_empty_snapshot=args.allow_empty_snapshot,
+    )
+    if stats.companies_failed:
         raise SystemExit(1)
-
-    _, board_token, company_name = sys.argv
-    run_companies([(board_token, company_name)])
 
 
 if __name__ == "__main__":

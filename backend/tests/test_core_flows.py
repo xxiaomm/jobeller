@@ -334,18 +334,19 @@ async def test_sync_rejects_duplicate_external_ids_without_writes(client: AsyncC
 
 @pytest.mark.asyncio
 async def test_empty_sync_deactivates_only_matching_source_scope(client: AsyncClient) -> None:
-    for scope, company, external_id in [
-        ("board-a", "Shared Name", "a"),
-        ("board-b", "Shared Name", "b"),
+    for source, scope, company, external_id in [
+        ("test", "board-a", "Shared Name", "a"),
+        ("test", "board-b", "Shared Name", "b"),
+        ("other", "board-a", "Shared Name", "c"),
     ]:
         response = await client.post(
             "/api/jobs/sync",
             json={
-                "source": "test",
+                "source": source,
                 "source_scope": scope,
                 "company": company,
                 "snapshot_at": SNAPSHOT_AT,
-                "jobs": [job_payload(external_id, source_scope=scope, company=company)],
+                "jobs": [job_payload(external_id, source=source, source_scope=scope, company=company)],
             },
             headers=SERVICE_HEADERS,
         )
@@ -359,12 +360,13 @@ async def test_empty_sync_deactivates_only_matching_source_scope(client: AsyncCl
             "company": "Renamed Company",
             "snapshot_at": SNAPSHOT_AT,
             "jobs": [],
+            "allow_empty_snapshot": True,
         },
         headers=SERVICE_HEADERS,
     )
     assert emptied.json() == {"created": 0, "updated": 0, "deactivated": 1}
     active = (await client.get("/api/jobs")).json()
-    assert [item["external_id"] for item in active["items"]] == ["b"]
+    assert {item["external_id"] for item in active["items"]} == {"b", "c"}
 
 
 @pytest.mark.asyncio
@@ -401,3 +403,43 @@ async def test_stale_snapshot_cannot_overwrite_newer_snapshot(client: AsyncClien
     assert next(item for item in active["items"] if item["external_id"] == "1")[
         "title"
     ] == "Software Engineer"
+
+
+@pytest.mark.parametrize("allow", [None, False, "true", 1])
+async def test_empty_snapshot_requires_explicit_boolean_and_does_not_advance_state(
+    client: AsyncClient, allow,
+) -> None:
+    snapshot = {
+        "source": "test", "source_scope": "acme", "company": "Acme",
+        "snapshot_at": "2026-09-29T12:00:00Z", "jobs": [job_payload("keep")],
+    }
+    assert (await client.post("/api/jobs/sync", json=snapshot, headers=SERVICE_HEADERS)).status_code == 200
+    before = (await client.get("/api/jobs")).json()
+    empty = {**snapshot, "snapshot_at": "2026-09-29T12:10:00Z", "jobs": []}
+    if allow is not None:
+        empty["allow_empty_snapshot"] = allow
+    rejected = await client.post("/api/jobs/sync", json=empty, headers=SERVICE_HEADERS)
+    assert rejected.status_code == 422
+    assert (await client.get("/api/jobs")).json() == before
+
+    # A rejected newer empty snapshot must not block an intermediate valid snapshot.
+    intermediate = {**snapshot, "snapshot_at": "2026-09-29T12:05:00Z"}
+    assert (await client.post("/api/jobs/sync", json=intermediate, headers=SERVICE_HEADERS)).status_code == 200
+
+
+async def test_explicit_empty_snapshot_still_requires_auth_and_fresh_timestamp(client: AsyncClient) -> None:
+    snapshot = {
+        "source": "test", "source_scope": "acme", "company": "Acme",
+        "snapshot_at": "2026-09-29T12:05:00Z", "jobs": [job_payload("keep")],
+    }
+    assert (await client.post("/api/jobs/sync", json=snapshot, headers=SERVICE_HEADERS)).status_code == 200
+    empty = {**snapshot, "jobs": [], "allow_empty_snapshot": True}
+    assert (await client.post("/api/jobs/sync", json=empty)).status_code == 401
+    stale = {**empty, "snapshot_at": "2026-09-29T12:00:00Z"}
+    assert (await client.post("/api/jobs/sync", json=stale, headers=SERVICE_HEADERS)).status_code == 409
+    assert (await client.get("/api/jobs")).json()["total"] == 1
+    assert (await client.post("/api/jobs/sync", json=empty, headers=SERVICE_HEADERS)).json() == {
+        "created": 0, "updated": 0, "deactivated": 1,
+    }
+    # Repeated confirmed empty snapshots are safe.
+    assert (await client.post("/api/jobs/sync", json=empty, headers=SERVICE_HEADERS)).json()["deactivated"] == 0

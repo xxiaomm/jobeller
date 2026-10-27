@@ -238,6 +238,9 @@ email as soon as a new job matches.
 # Run backend API regression tests (uses an isolated in-memory SQLite database)
 (cd backend && uv run pytest -q)
 
+# Scraper safety tests (no live API requests)
+(cd scraper && uv run python -m unittest discover -s tests -v)
+
 # Run frontend static checks, URL-state tests, and a production build
 (cd frontend && npm run lint && npm run typecheck && npm test && npm run build)
 
@@ -301,6 +304,23 @@ included — so no browser automation is needed for these.
    duplicated; jobs missing from a complete board snapshot are marked inactive. For
    Greenhouse, `source_scope` is the stable board token passed on the command line.
 
+   Empty snapshots are blocked by default and recorded as failed scrapes, leaving
+   existing jobs unchanged. HTTP errors, invalid JSON, malformed response structures,
+   and invalid job records also stop the entire snapshot before submission; bad
+   records are never silently skipped. A successful zero-job response still needs
+   manual confirmation because it may indicate an upstream problem.
+
+   After confirming that a specific board truly has no jobs, allow an empty snapshot
+   for that single company explicitly:
+
+   ```bash
+   uv run python -m app.main <greenhouse_board_token> "Company name" --allow-empty-snapshot
+   ```
+
+   This can deactivate all jobs in that board's source scope. The flag is rejected
+   with `--all`, `--schedule`, and `--stats`; scheduled and batch runs always keep
+   empty-snapshot protection enabled. Single-company commands exit nonzero on failure.
+
    By default the scraper targets `http://localhost:8001` and uses the matching local
    development service key. Set `JOBELLER_API_URL` to point it elsewhere and
    `JOBELLER_API_KEY` to the backend's `SCRAPER_API_KEY` value.
@@ -349,7 +369,10 @@ included — so no browser automation is needed for these.
   requests are rejected with `422` before any write. PostgreSQL atomically upserts
   jobs and serializes each source scope. A snapshot older than the latest accepted
   snapshot returns `409`, so a delayed run cannot overwrite newer data. Jobs absent
-  from the same source scope are marked inactive. Requires
+  from the same source scope are marked inactive. Empty `jobs` arrays return `422`
+  without changing jobs or the latest snapshot time unless the request explicitly
+  includes the boolean `allow_empty_snapshot: true`. This override retains service
+  authentication, per-scope locking, and stale-snapshot rejection. Requires
   `Authorization: Bearer <SCRAPER_API_KEY>`.
 - `POST /api/auth/signup` — creates an unverified email/password account and sends a
   verification email; it does not create a login session

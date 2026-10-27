@@ -43,7 +43,32 @@ def fetch_board_jobs(board_token: str) -> list[dict[str, Any]]:
     url = BOARD_JOBS_URL.format(board_token=board_token)
     response = httpx.get(url, params={"content": "true"}, timeout=30)
     response.raise_for_status()
-    return response.json()["jobs"]
+    data = response.json()
+    if not isinstance(data, dict) or not isinstance(data.get("jobs"), list):
+        raise ValueError("Invalid Greenhouse response: expected an object with a jobs array")
+    jobs = data["jobs"]
+    for job in jobs:
+        validate_raw_job(job)
+    return jobs
+
+
+def validate_raw_job(job: Any) -> None:
+    if not isinstance(job, dict):
+        raise ValueError("Invalid Greenhouse job: expected an object")
+    if type(job.get("id")) is not int or job["id"] <= 0:
+        raise ValueError("Invalid Greenhouse job: id must be a positive integer")
+    for field in ("title", "absolute_url"):
+        if not isinstance(job.get(field), str) or not job[field].strip():
+            raise ValueError(f"Invalid Greenhouse job: {field} must be a nonempty string")
+    location = job.get("location")
+    if location is not None and (
+        not isinstance(location, dict)
+        or (location.get("name") is not None and not isinstance(location["name"], str))
+    ):
+        raise ValueError("Invalid Greenhouse job: location must be an object with a string name")
+    for field in ("content", "first_published"):
+        if job.get(field) is not None and not isinstance(job[field], str):
+            raise ValueError(f"Invalid Greenhouse job: {field} must be a string or null")
 
 
 def to_job_payload(

@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import List, Optional
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 
 class JobBase(BaseModel):
@@ -56,9 +56,15 @@ class JobSyncRequest(BaseModel):
     company: str = Field(min_length=1, max_length=255)
     snapshot_at: AwareDatetime
     jobs: List[JobCreate]
+    allow_empty_snapshot: StrictBool = False
 
     @model_validator(mode="after")
     def validate_snapshot(self) -> "JobSyncRequest":
+        if not self.jobs and not self.allow_empty_snapshot:
+            raise ValueError(
+                "Empty snapshot rejected; existing jobs are unchanged. "
+                "Set allow_empty_snapshot=true only after confirming the board has no jobs."
+            )
         external_ids: set[str] = set()
         for job in self.jobs:
             if job.source != self.source:
