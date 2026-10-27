@@ -156,7 +156,7 @@ async def test_google_reclaims_unverified_preregistration_and_removes_password(
 ) -> None:
     signup = await client.post(
         "/api/auth/signup",
-        json={"email": "victim@example.com", "password": "attacker-password"},
+        json={"email": "victim@example.com", "password": "Attacker123!"},
     )
     assert signup.status_code == 201
 
@@ -194,7 +194,7 @@ async def test_google_reclaims_unverified_preregistration_and_removes_password(
 
     attacker_login = await client.post(
         "/api/auth/login",
-        data={"username": "victim@example.com", "password": "attacker-password"},
+        data={"username": "victim@example.com", "password": "Attacker123!"},
     )
     assert attacker_login.status_code == 401
 
@@ -215,14 +215,14 @@ async def test_refresh_rotates_cookie_and_logout_revokes_access_token(
     email = "sessions@example.com"
     await client.post(
         "/api/auth/signup",
-        json={"email": email, "password": "password123"},
+        json={"email": email, "password": "Password123!"},
     )
     verification = urlparse(email_sender.verification_urls[email][-1])
     await client.get(f"{verification.path}?{verification.query}")
 
     login = await client.post(
         "/api/auth/login",
-        data={"username": email, "password": "password123"},
+        data={"username": email, "password": "Password123!"},
     )
     assert login.status_code == 200
     original_access_token = login.json()["access_token"]
@@ -283,13 +283,13 @@ async def test_verified_password_account_requires_explicit_google_link(
     email = "owner@example.com"
     await client.post(
         "/api/auth/signup",
-        json={"email": email, "password": "password123"},
+        json={"email": email, "password": "Password123!"},
     )
     verification = urlparse(email_sender.verification_urls[email][-1])
     await client.get(f"{verification.path}?{verification.query}")
     password_login = await client.post(
         "/api/auth/login",
-        data={"username": email, "password": "password123"},
+        data={"username": email, "password": "Password123!"},
     )
     password_token = password_login.json()["access_token"]
 
@@ -351,7 +351,7 @@ async def test_verified_password_account_requires_explicit_google_link(
 async def test_login_is_rate_limited_by_ip_and_identity(client: AsyncClient, monkeypatch) -> None:
     await client.post(
         "/api/auth/signup",
-        json={"email": "limited@example.com", "password": "password123"},
+        json={"email": "limited@example.com", "password": "Password123!"},
     )
     limiter = MemoryRateLimiter()
     app.dependency_overrides[get_rate_limiter] = lambda: limiter

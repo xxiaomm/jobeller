@@ -68,8 +68,14 @@ export async function apiFetch(
 
   if (!response.ok) {
     const body = await response.json().catch(() => null);
+    const detail = body?.detail;
+    const message = typeof detail === "string"
+      ? detail
+      : Array.isArray(detail)
+        ? detail.map((error: { msg?: string }) => error.msg).filter(Boolean).join("; ")
+        : "";
     throw new ApiError(
-      body?.detail ?? `Request failed with status ${response.status}`,
+      message || `Request failed with status ${response.status}`,
       response.status,
     );
   }

@@ -41,7 +41,7 @@ async def create_user(
 ) -> str:
     response = await client.post(
         "/api/auth/signup",
-        json={"email": email, "password": "password123", "full_name": "Test User"},
+        json={"email": email, "password": "Password123!", "full_name": "Test User"},
     )
     assert response.status_code == 201
     assert "access_token" not in response.json()
@@ -53,7 +53,7 @@ async def create_user(
 
     login = await client.post(
         "/api/auth/login",
-        data={"username": email, "password": "password123"},
+        data={"username": email, "password": "Password123!"},
     )
     assert login.status_code == 200
     return login.json()["access_token"]
@@ -63,14 +63,14 @@ async def create_user(
 async def test_email_signup_requires_verification_before_login(client: AsyncClient, email_sender) -> None:
     signup = await client.post(
         "/api/auth/signup",
-        json={"email": "user@example.com", "password": "password123", "full_name": "Test User"},
+        json={"email": "user@example.com", "password": "Password123!", "full_name": "Test User"},
     )
     assert signup.status_code == 201
     assert "access_token" not in signup.json()
 
     blocked = await client.post(
         "/api/auth/login",
-        data={"username": "user@example.com", "password": "password123"},
+        data={"username": "user@example.com", "password": "Password123!"},
     )
     assert blocked.status_code == 403
 
@@ -81,7 +81,7 @@ async def test_email_signup_requires_verification_before_login(client: AsyncClie
 
     login = await client.post(
         "/api/auth/login",
-        data={"username": "user@example.com", "password": "password123"},
+        data={"username": "user@example.com", "password": "Password123!"},
     )
     assert login.status_code == 200
     signup_token = login.json()["access_token"]
@@ -96,7 +96,7 @@ async def test_email_signup_requires_verification_before_login(client: AsyncClie
 
     second_login = await client.post(
         "/api/auth/login",
-        data={"username": "user@example.com", "password": "password123"},
+        data={"username": "user@example.com", "password": "Password123!"},
     )
     assert second_login.status_code == 200
     assert second_login.json()["access_token"]

@@ -1,13 +1,34 @@
 from datetime import datetime
+import re
+from string import punctuation
 from typing import Optional
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, field_validator
+
+
+PASSWORD_REQUIREMENTS = (
+    "Password must be 10–16 characters and include at least one lowercase letter, "
+    "one uppercase letter, one digit, and one special character (e.g. !@#$%)."
+)
 
 
 class UserCreate(BaseModel):
     email: EmailStr
-    password: str = Field(min_length=8)
+    password: str
     full_name: Optional[str] = None
+
+    @field_validator("password")
+    @classmethod
+    def validate_password(cls, value: str) -> str:
+        if not (
+            10 <= len(value) <= 16
+            and re.search(r"[a-z]", value)
+            and re.search(r"[A-Z]", value)
+            and re.search(r"[0-9]", value)
+            and any(character in punctuation for character in value)
+        ):
+            raise ValueError(PASSWORD_REQUIREMENTS)
+        return value
 
 
 class UserRead(BaseModel):

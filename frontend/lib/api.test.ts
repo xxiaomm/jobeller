@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   ApiError,
+  apiFetch,
   filtersFromSearchParams,
   filtersToSearchParams,
   isAuthenticationError,
@@ -10,6 +11,18 @@ import {
 } from "./api";
 
 describe("API errors", () => {
+  it("shows backend validation messages as readable text", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(
+      JSON.stringify({ detail: [{ loc: ["body", "password"], msg: "Invalid password requirements" }] }),
+      { status: 422, headers: { "Content-Type": "application/json" } },
+    ));
+    try {
+      await expect(apiFetch("/api/auth/signup")).rejects.toThrow("Invalid password requirements");
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
   it("only treats explicit authentication responses as invalid sessions", () => {
     expect(isAuthenticationError(new ApiError("Unauthorized", 401))).toBe(true);
     expect(isAuthenticationError(new ApiError("Forbidden", 403))).toBe(true);
