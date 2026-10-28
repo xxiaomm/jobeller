@@ -230,7 +230,7 @@ async def test_sync_creates_updates_deactivates_and_reactivates_jobs(client: Asy
         },
         headers=SERVICE_HEADERS,
     )
-    assert third.json() == {"created": 0, "updated": 2, "deactivated": 0}
+    assert third.json() == {"created": 0, "updated": 1, "deactivated": 0}
     assert (await client.get("/api/jobs")).json()["total"] == 2
 
 

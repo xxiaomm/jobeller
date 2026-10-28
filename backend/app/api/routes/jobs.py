@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -130,20 +130,37 @@ async def sync_jobs(
 
     external_ids = [job.external_id for job in payload.jobs]
     if external_ids:
-        existing_jobs_stmt = select(Job.external_id).where(
+        existing_jobs_stmt = select(Job).where(
             Job.source == payload.source,
             Job.source_scope == payload.source_scope,
             Job.external_id.in_(external_ids),
         )
-        existing_external_ids = set((await db.execute(existing_jobs_stmt)).scalars().all())
+        existing_jobs = {
+            job.external_id: job for job in (await db.execute(existing_jobs_stmt)).scalars().all()
+        }
     else:
-        existing_external_ids = set()
+        existing_jobs = {}
     now = datetime.now(timezone.utc)
+    content_fields = set(JobCreate.model_fields) - {
+        "source", "source_scope", "external_id", "is_active",
+    }
+    changed_external_ids = []
 
     if payload.jobs:
         values = []
         for item in payload.jobs:
             data = item.model_dump()
+            if data["posted_at"] is not None:
+                data["posted_at"] = normalize_database_datetime(data["posted_at"]).astimezone(timezone.utc)
+            existing = existing_jobs.get(item.external_id)
+            if existing is not None:
+                existing_data = {field: getattr(existing, field) for field in content_fields}
+                if existing_data["posted_at"] is not None:
+                    existing_data["posted_at"] = normalize_database_datetime(existing_data["posted_at"])
+                if not existing.is_active or any(
+                    existing_data[field] != data[field] for field in content_fields
+                ):
+                    changed_external_ids.append(item.external_id)
             data.update(is_active=True, last_seen_at=now, updated_at=now)
             values.append(data)
 
@@ -158,7 +175,15 @@ async def sync_jobs(
             for field in JobCreate.model_fields
             if field != "is_active"
         }
-        update_fields.update(is_active=True, last_seen_at=now, updated_at=now)
+        # Every sighting refreshes last_seen_at; only content changes or reactivation
+        # advance updated_at. Explicitly preserve it to bypass the model's onupdate.
+        update_fields.update(
+            is_active=True,
+            last_seen_at=now,
+            updated_at=case(
+                (Job.external_id.in_(changed_external_ids), now), else_=Job.updated_at,
+            ) if changed_external_ids else Job.updated_at,
+        )
         await db.execute(
             insert_stmt.on_conflict_do_update(
                 index_elements=[Job.source, Job.source_scope, Job.external_id],
@@ -166,8 +191,8 @@ async def sync_jobs(
             )
         )
 
-    created = len(set(external_ids) - existing_external_ids)
-    updated_count = len(existing_external_ids)
+    created = len(set(external_ids) - existing_jobs.keys())
+    updated_count = len(changed_external_ids)
 
     stale_stmt = select(Job).where(
         Job.source == payload.source,

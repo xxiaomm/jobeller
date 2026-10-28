@@ -304,6 +304,13 @@ included — so no browser automation is needed for these.
    duplicated; jobs missing from a complete board snapshot are marked inactive. For
    Greenhouse, `source_scope` is the stable board token passed on the command line.
 
+   `updated` counts only existing jobs whose content changed or which were
+   reactivated. An unchanged job only refreshes `last_seen_at`, preserving its
+   `updated_at`. Content changes (including fields cleared to null) and reactivation
+   advance `updated_at`; equivalent `posted_at` timezone representations do not
+   count as changes. Newly inserted jobs count as `created`, and missing active jobs
+   count as `deactivated`. Replaying an identical snapshot reports zero updates.
+
    Empty snapshots are blocked by default and recorded as failed scrapes, leaving
    existing jobs unchanged. HTTP errors, invalid JSON, malformed response structures,
    and invalid job records also stop the entire snapshot before submission; bad
