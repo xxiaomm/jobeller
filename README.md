@@ -241,6 +241,10 @@ email as soon as a new job matches.
 # Scraper safety tests (no live API requests)
 (cd scraper && uv run python -m unittest discover -s tests -v)
 
+# Real PostgreSQL integration tests: use a dedicated test database. Tests create
+# and drop generated schemas only; no production database should be used.
+(cd backend && POSTGRES_TEST_URL='postgresql+asyncpg://user:password@localhost:5432/jobeller_test' uv run pytest -q -m postgres)
+
 # Run frontend static checks, URL-state tests, and a production build
 (cd frontend && npm run lint && npm run typecheck && npm test && npm run build)
 
@@ -309,11 +313,49 @@ included — so no browser automation is needed for these.
    `updated_at`. Content changes (including fields cleared to null) and reactivation
    advance `updated_at`; equivalent `posted_at` timezone representations do not
    count as changes. Newly inserted jobs count as `created`, and missing active jobs
-   count as `deactivated`. Replaying an identical snapshot reports zero updates.
+   count as `deactivated`. A new fetch of identical job content reports zero updates.
+
+   Nonempty snapshots also have integrity protection. A count drop of **more than
+   50%**, or disappearance of more than 50% of the currently active job IDs, isolates
+   the entire snapshot (`status: quarantined`) without changing jobs or lowering
+   the accepted baseline. A second independent complete fetch with the same ID set
+   can apply it after at least one hour (both fetch and backend arrival times).
+   Retries and equal fetch timestamps do not count. Different ID sets, a reported
+   scrape failure, or recovery restart/cancel confirmation; pending evidence expires
+   after three confirmation intervals. Empty snapshots still require the explicit
+   manual flag described below and are never automatically confirmed.
+
+   Each fetch submits a fresh UUID `fetch_id`, `snapshot_complete`, `raw_count`,
+   `http_status`, and SHA-256 `response_hash` of the actual upstream response bytes.
+   Raw count must equal the submitted job count; an upstream `meta.total`, when
+   present, must also match the received array length. Failed fetches report incomplete
+   evidence (HTTP status `0` / null hash when no response was received), record a
+   rejection, and reset pending confirmation. If failure reporting itself cannot
+   reach the backend, it cannot immediately reset server state; the expiry still
+   limits how long a pending candidate can be reused. HTTP 200 and matching hashes
+   are evidence for diagnosis, not proof that an upstream response is complete.
+
+   Operators with backend database access can review and approve the current
+   quarantined snapshot, or configure a particular source scope:
+
+   ```bash
+   cd backend
+   uv run python -m app.commands.snapshots list
+   uv run python -m app.commands.snapshots approve <snapshot_id> --reason "Verified the company board manually"
+   uv run python -m app.commands.snapshots set-policy greenhouse <board_token> --threshold 0.5 --interval 3600
+   ```
+
+   Approval is scoped to an exact stored snapshot, records the reason/time, and
+   refuses superseded candidates. There is no public-user approval endpoint.
+   Defaults are configurable through `SYNC_DROP_THRESHOLD` and
+   `SYNC_CONFIRMATION_INTERVAL_SECONDS`. The accepted baseline initializes lazily
+   from active jobs for existing boards; a new empty board has no historical
+   reference for detecting a partial first fetch. Stored snapshots include submitted
+   job payloads and fetch metadata; raw response bodies are not retained.
 
    Empty snapshots are blocked by default and recorded as failed scrapes, leaving
    existing jobs unchanged. HTTP errors, invalid JSON, malformed response structures,
-   and invalid job records also stop the entire snapshot before submission; bad
+   and invalid job records also stop the entire snapshot before job data is applied; bad
    records are never silently skipped. A successful zero-job response still needs
    manual confirmation because it may indicate an upstream problem.
 
@@ -381,6 +423,13 @@ included — so no browser automation is needed for these.
   includes the boolean `allow_empty_snapshot: true`. This override retains service
   authentication, per-scope locking, and stale-snapshot rejection. Requires
   `Authorization: Bearer <SCRAPER_API_KEY>`.
+  Requests must also include the fetch evidence described above; deploy the updated
+  backend and scraper together after running `alembic upgrade head` (migration
+  `0009`). Responses include `status`, `snapshot_id`, `reason`, and the existing
+  counts. `quarantined` and `rejected` are recorded outcomes with zero job writes,
+  not successful applications; the scraper records them as unsuccessful runs.
+  Reusing the same `fetch_id` with an identical payload returns its recorded outcome;
+  changing its payload returns `409`. Superseded candidates return `superseded`.
 - `POST /api/auth/signup` — creates an unverified email/password account and sends a
   verification email; it does not create a login session
 - `GET /api/auth/verify-email` / `POST /api/auth/resend-verification` — complete or

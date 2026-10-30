@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from sync_helpers import complete_snapshot, sync_counts
+
 from typing import Any
 from urllib.parse import urlparse
 
@@ -122,25 +124,25 @@ async def test_job_filters_return_only_matching_jobs(client: AsyncClient) -> Non
     ]
     sync = await client.post(
         "/api/jobs/sync",
-        json={
+        json=complete_snapshot({
             "source": "test",
             "source_scope": "acme",
             "company": "Acme",
             "snapshot_at": SNAPSHOT_AT,
             "jobs": [jobs[0]],
-        },
+        }),
         headers=SERVICE_HEADERS,
     )
     assert sync.status_code == 200
     sync = await client.post(
         "/api/jobs/sync",
-        json={
+        json=complete_snapshot({
             "source": "test",
             "source_scope": "other",
             "company": "Other",
             "snapshot_at": SNAPSHOT_AT,
             "jobs": [jobs[1]],
-        },
+        }),
         headers=SERVICE_HEADERS,
     )
     assert sync.status_code == 200
@@ -159,13 +161,13 @@ async def test_job_filters_return_only_matching_jobs(client: AsyncClient) -> Non
 async def test_favorites_require_auth_and_can_be_added_and_removed(client: AsyncClient, email_sender) -> None:
     await client.post(
         "/api/jobs/sync",
-        json={
+        json=complete_snapshot({
             "source": "test",
             "source_scope": "acme",
             "company": "Acme",
             "snapshot_at": SNAPSHOT_AT,
             "jobs": [job_payload("favorite")],
-        },
+        }),
         headers=SERVICE_HEADERS,
     )
     job = (await client.get("/api/jobs")).json()["items"][0]
@@ -192,45 +194,45 @@ async def test_favorites_require_auth_and_can_be_added_and_removed(client: Async
 async def test_sync_creates_updates_deactivates_and_reactivates_jobs(client: AsyncClient) -> None:
     first = await client.post(
         "/api/jobs/sync",
-        json={
+        json=complete_snapshot({
             "source": "test",
             "source_scope": "acme",
             "company": "Acme",
             "snapshot_at": SNAPSHOT_AT,
             "jobs": [job_payload("1"), job_payload("2", title="Designer")],
-        },
+        }),
         headers=SERVICE_HEADERS,
     )
-    assert first.json() == {"created": 2, "updated": 0, "deactivated": 0}
+    assert sync_counts(first) == {"created": 2, "updated": 0, "deactivated": 0}
 
     second = await client.post(
         "/api/jobs/sync",
-        json={
+        json=complete_snapshot({
             "source": "test",
             "source_scope": "acme",
             "company": "Acme",
             "snapshot_at": SNAPSHOT_AT,
             "jobs": [job_payload("1", title="Staff Software Engineer")],
-        },
+        }),
         headers=SERVICE_HEADERS,
     )
-    assert second.json() == {"created": 0, "updated": 1, "deactivated": 1}
+    assert sync_counts(second) == {"created": 0, "updated": 1, "deactivated": 1}
     active_jobs = (await client.get("/api/jobs")).json()
     assert active_jobs["total"] == 1
     assert active_jobs["items"][0]["title"] == "Staff Software Engineer"
 
     third = await client.post(
         "/api/jobs/sync",
-        json={
+        json=complete_snapshot({
             "source": "test",
             "source_scope": "acme",
             "company": "Acme",
             "snapshot_at": SNAPSHOT_AT,
             "jobs": [job_payload("1", title="Staff Software Engineer"), job_payload("2", title="Designer")],
-        },
+        }),
         headers=SERVICE_HEADERS,
     )
-    assert third.json() == {"created": 0, "updated": 1, "deactivated": 0}
+    assert sync_counts(third) == {"created": 0, "updated": 1, "deactivated": 0}
     assert (await client.get("/api/jobs")).json()["total"] == 2
 
 
@@ -245,11 +247,11 @@ async def test_job_writes_require_service_credentials(client: AsyncClient, email
     }
 
     assert (await client.post("/api/jobs", json=job_payload("direct"))).status_code == 401
-    assert (await client.post("/api/jobs/sync", json=payload)).status_code == 401
+    assert (await client.post("/api/jobs/sync", json=complete_snapshot(payload))).status_code == 401
     assert (
         await client.post(
             "/api/jobs/sync",
-            json=payload,
+            json=complete_snapshot(payload),
             headers={"Authorization": "Bearer wrong-key"},
         )
     ).status_code == 401
@@ -258,19 +260,19 @@ async def test_job_writes_require_service_credentials(client: AsyncClient, email
     assert (
         await client.post(
             "/api/jobs/sync",
-            json=payload,
+            json=complete_snapshot(payload),
             headers={"Authorization": f"Bearer {user_token}"},
         )
     ).status_code == 401
 
     direct_create = await client.post(
         "/api/jobs",
-        json=job_payload("direct"),
+        json=job_payload("direct", source_scope="direct"),
         headers=SERVICE_HEADERS,
     )
     assert direct_create.status_code == 201
 
-    authorized = await client.post("/api/jobs/sync", json=payload, headers=SERVICE_HEADERS)
+    authorized = await client.post("/api/jobs/sync", json=complete_snapshot(payload), headers=SERVICE_HEADERS)
     assert authorized.status_code == 200
     assert authorized.json()["created"] == 1
 
@@ -296,7 +298,7 @@ async def test_sync_rejects_inconsistent_snapshot_without_writes(
         "snapshot_at": SNAPSHOT_AT,
         "jobs": [job_payload("keep-1"), job_payload("keep-2")],
     }
-    seeded = await client.post("/api/jobs/sync", json=initial, headers=SERVICE_HEADERS)
+    seeded = await client.post("/api/jobs/sync", json=complete_snapshot(initial), headers=SERVICE_HEADERS)
     assert seeded.status_code == 200
 
     inconsistent = {
@@ -307,7 +309,7 @@ async def test_sync_rejects_inconsistent_snapshot_without_writes(
         "jobs": [job_payload("foreign", **job)],
         **outer,
     }
-    response = await client.post("/api/jobs/sync", json=inconsistent, headers=SERVICE_HEADERS)
+    response = await client.post("/api/jobs/sync", json=complete_snapshot(inconsistent), headers=SERVICE_HEADERS)
     assert response.status_code == 422
 
     active = (await client.get("/api/jobs", params={"page_size": 100})).json()
@@ -319,13 +321,13 @@ async def test_sync_rejects_inconsistent_snapshot_without_writes(
 async def test_sync_rejects_duplicate_external_ids_without_writes(client: AsyncClient) -> None:
     response = await client.post(
         "/api/jobs/sync",
-        json={
+        json=complete_snapshot({
             "source": "test",
             "source_scope": "acme",
             "company": "Acme",
             "snapshot_at": SNAPSHOT_AT,
             "jobs": [job_payload("duplicate"), job_payload("duplicate", title="Other")],
-        },
+        }),
         headers=SERVICE_HEADERS,
     )
     assert response.status_code == 422
@@ -341,30 +343,30 @@ async def test_empty_sync_deactivates_only_matching_source_scope(client: AsyncCl
     ]:
         response = await client.post(
             "/api/jobs/sync",
-            json={
+            json=complete_snapshot({
                 "source": source,
                 "source_scope": scope,
                 "company": company,
                 "snapshot_at": SNAPSHOT_AT,
                 "jobs": [job_payload(external_id, source=source, source_scope=scope, company=company)],
-            },
+            }),
             headers=SERVICE_HEADERS,
         )
         assert response.status_code == 200
 
     emptied = await client.post(
         "/api/jobs/sync",
-        json={
+        json=complete_snapshot({
             "source": "test",
             "source_scope": "board-a",
             "company": "Renamed Company",
             "snapshot_at": SNAPSHOT_AT,
             "jobs": [],
             "allow_empty_snapshot": True,
-        },
+        }),
         headers=SERVICE_HEADERS,
     )
-    assert emptied.json() == {"created": 0, "updated": 0, "deactivated": 1}
+    assert sync_counts(emptied) == {"created": 0, "updated": 0, "deactivated": 1}
     active = (await client.get("/api/jobs")).json()
     assert {item["external_id"] for item in active["items"]} == {"b", "c"}
 
@@ -373,26 +375,26 @@ async def test_empty_sync_deactivates_only_matching_source_scope(client: AsyncCl
 async def test_stale_snapshot_cannot_overwrite_newer_snapshot(client: AsyncClient) -> None:
     newer = await client.post(
         "/api/jobs/sync",
-        json={
+        json=complete_snapshot({
             "source": "test",
             "source_scope": "acme",
             "company": "Acme",
             "snapshot_at": "2026-09-29T12:05:00Z",
             "jobs": [job_payload("1"), job_payload("new-job")],
-        },
+        }),
         headers=SERVICE_HEADERS,
     )
     assert newer.status_code == 200
 
     stale = await client.post(
         "/api/jobs/sync",
-        json={
+        json=complete_snapshot({
             "source": "test",
             "source_scope": "acme",
             "company": "Acme",
             "snapshot_at": "2026-09-29T12:00:00Z",
             "jobs": [job_payload("1", title="Stale title")],
-        },
+        }),
         headers=SERVICE_HEADERS,
     )
     assert stale.status_code == 409
@@ -413,18 +415,18 @@ async def test_empty_snapshot_requires_explicit_boolean_and_does_not_advance_sta
         "source": "test", "source_scope": "acme", "company": "Acme",
         "snapshot_at": "2026-09-29T12:00:00Z", "jobs": [job_payload("keep")],
     }
-    assert (await client.post("/api/jobs/sync", json=snapshot, headers=SERVICE_HEADERS)).status_code == 200
+    assert (await client.post("/api/jobs/sync", json=complete_snapshot(snapshot), headers=SERVICE_HEADERS)).status_code == 200
     before = (await client.get("/api/jobs")).json()
     empty = {**snapshot, "snapshot_at": "2026-09-29T12:10:00Z", "jobs": []}
     if allow is not None:
         empty["allow_empty_snapshot"] = allow
-    rejected = await client.post("/api/jobs/sync", json=empty, headers=SERVICE_HEADERS)
+    rejected = await client.post("/api/jobs/sync", json=complete_snapshot(empty), headers=SERVICE_HEADERS)
     assert rejected.status_code == 422
     assert (await client.get("/api/jobs")).json() == before
 
     # A rejected newer empty snapshot must not block an intermediate valid snapshot.
     intermediate = {**snapshot, "snapshot_at": "2026-09-29T12:05:00Z"}
-    assert (await client.post("/api/jobs/sync", json=intermediate, headers=SERVICE_HEADERS)).status_code == 200
+    assert (await client.post("/api/jobs/sync", json=complete_snapshot(intermediate), headers=SERVICE_HEADERS)).status_code == 200
 
 
 async def test_explicit_empty_snapshot_still_requires_auth_and_fresh_timestamp(client: AsyncClient) -> None:
@@ -432,14 +434,14 @@ async def test_explicit_empty_snapshot_still_requires_auth_and_fresh_timestamp(c
         "source": "test", "source_scope": "acme", "company": "Acme",
         "snapshot_at": "2026-09-29T12:05:00Z", "jobs": [job_payload("keep")],
     }
-    assert (await client.post("/api/jobs/sync", json=snapshot, headers=SERVICE_HEADERS)).status_code == 200
+    assert (await client.post("/api/jobs/sync", json=complete_snapshot(snapshot), headers=SERVICE_HEADERS)).status_code == 200
     empty = {**snapshot, "jobs": [], "allow_empty_snapshot": True}
-    assert (await client.post("/api/jobs/sync", json=empty)).status_code == 401
+    assert (await client.post("/api/jobs/sync", json=complete_snapshot(empty))).status_code == 401
     stale = {**empty, "snapshot_at": "2026-09-29T12:00:00Z"}
-    assert (await client.post("/api/jobs/sync", json=stale, headers=SERVICE_HEADERS)).status_code == 409
+    assert (await client.post("/api/jobs/sync", json=complete_snapshot(stale), headers=SERVICE_HEADERS)).status_code == 409
     assert (await client.get("/api/jobs")).json()["total"] == 1
-    assert (await client.post("/api/jobs/sync", json=empty, headers=SERVICE_HEADERS)).json() == {
+    assert sync_counts(await client.post("/api/jobs/sync", json=complete_snapshot(empty), headers=SERVICE_HEADERS)) == {
         "created": 0, "updated": 0, "deactivated": 1,
     }
     # Repeated confirmed empty snapshots are safe.
-    assert (await client.post("/api/jobs/sync", json=empty, headers=SERVICE_HEADERS)).json()["deactivated"] == 0
+    assert (await client.post("/api/jobs/sync", json=complete_snapshot(empty), headers=SERVICE_HEADERS)).json()["deactivated"] == 0

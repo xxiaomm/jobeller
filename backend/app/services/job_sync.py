@@ -1,0 +1,271 @@
+from datetime import datetime, timezone
+
+from fastapi import HTTPException
+from sqlalchemy import case, func, select, update
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
+from app.models.job import Job, JobSnapshot, JobSyncState
+from app.schemas.job import JobCreate, JobSyncRequest, JobSyncResult
+
+
+async def acquire_database_lock(db: AsyncSession, lock_key: str) -> None:
+    if db.get_bind().dialect.name == "postgresql":
+        await db.execute(
+            select(func.pg_advisory_xact_lock(func.hashtextextended(lock_key, 0)))
+        )
+
+
+async def acquire_sync_lock(db: AsyncSession, source: str, source_scope: str) -> None:
+    """Serialize snapshots for one source scope for the life of this transaction."""
+    await acquire_database_lock(db, f"{len(source)}:{source}{source_scope}")
+
+
+def normalize_database_datetime(value: datetime) -> datetime:
+    # SQLite drops timezone metadata in tests; PostgreSQL preserves it in production.
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value
+
+
+async def apply_jobs(payload: JobSyncRequest, db: AsyncSession) -> JobSyncResult:
+    external_ids = [job.external_id for job in payload.jobs]
+    if external_ids:
+        existing_jobs_stmt = select(Job).where(
+            Job.source == payload.source,
+            Job.source_scope == payload.source_scope,
+            Job.external_id.in_(external_ids),
+        )
+        existing_jobs = {
+            job.external_id: job for job in (await db.execute(existing_jobs_stmt)).scalars().all()
+        }
+    else:
+        existing_jobs = {}
+    now = datetime.now(timezone.utc)
+    content_fields = set(JobCreate.model_fields) - {
+        "source", "source_scope", "external_id", "is_active",
+    }
+    changed_external_ids = []
+
+    if payload.jobs:
+        values = []
+        for item in payload.jobs:
+            data = item.model_dump()
+            if data["posted_at"] is not None:
+                data["posted_at"] = normalize_database_datetime(data["posted_at"]).astimezone(timezone.utc)
+            existing = existing_jobs.get(item.external_id)
+            if existing is not None:
+                existing_data = {field: getattr(existing, field) for field in content_fields}
+                if existing_data["posted_at"] is not None:
+                    existing_data["posted_at"] = normalize_database_datetime(existing_data["posted_at"])
+                if not existing.is_active or any(
+                    existing_data[field] != data[field] for field in content_fields
+                ):
+                    changed_external_ids.append(item.external_id)
+            data.update(is_active=True, last_seen_at=now, updated_at=now)
+            values.append(data)
+
+        if db.get_bind().dialect.name == "postgresql":
+            insert_stmt = postgresql_insert(Job).values(values)
+        else:
+            insert_stmt = sqlite_insert(Job).values(values)
+
+        excluded = insert_stmt.excluded
+        update_fields = {
+            field: getattr(excluded, field)
+            for field in JobCreate.model_fields
+            if field != "is_active"
+        }
+        # Every sighting refreshes last_seen_at; only content changes or reactivation
+        # advance updated_at. Explicitly preserve it to bypass the model's onupdate.
+        update_fields.update(
+            is_active=True,
+            last_seen_at=now,
+            updated_at=case(
+                (Job.external_id.in_(changed_external_ids), now), else_=Job.updated_at,
+            ) if changed_external_ids else Job.updated_at,
+        )
+        await db.execute(
+            insert_stmt.on_conflict_do_update(
+                index_elements=[Job.source, Job.source_scope, Job.external_id],
+                set_=update_fields,
+            )
+        )
+
+    created = len(set(external_ids) - existing_jobs.keys())
+    updated_count = len(changed_external_ids)
+
+    stale_stmt = select(Job).where(
+        Job.source == payload.source,
+        Job.source_scope == payload.source_scope,
+        Job.is_active.is_(True),
+    )
+    if external_ids:
+        stale_stmt = stale_stmt.where(Job.external_id.not_in(external_ids))
+    stale_ids = (await db.execute(stale_stmt.with_only_columns(Job.id))).scalars().all()
+    if stale_ids:
+        await db.execute(
+            update(Job)
+            .where(Job.id.in_(stale_ids))
+            .values(is_active=False, updated_at=now)
+        )
+
+    return JobSyncResult(created=created, updated=updated_count, deactivated=len(stale_ids))
+
+
+def clear_candidate(state: JobSyncState) -> None:
+    state.candidate_id = None
+    state.candidate_first_seen_at = None
+    state.candidate_first_snapshot_at = None
+
+
+async def supersede_candidate(state: JobSyncState, db: AsyncSession) -> None:
+    if state.candidate_id:
+        previous = await db.get(JobSnapshot, state.candidate_id)
+        if previous is not None and previous.status == "quarantined":
+            previous.status = "superseded"
+            previous.result = {**previous.result, "status": "superseded"}
+    clear_candidate(state)
+
+
+def snapshot_ids(payload: dict) -> set[str]:
+    return {job["external_id"] for job in payload["jobs"]}
+
+
+async def sync_snapshot(payload: JobSyncRequest, db: AsyncSession) -> JobSyncResult:
+    await acquire_sync_lock(db, payload.source, payload.source_scope)
+    snapshot_id = str(payload.fetch_id)
+    # fetch_id is globally unique. Cross-scope reuse must return 409, not race an insert.
+    await acquire_database_lock(db, f"fetch:{snapshot_id}")
+    serialized = payload.model_dump(mode="json")
+    previous = await db.get(JobSnapshot, snapshot_id)
+    if previous is not None:
+        if previous.payload != serialized:
+            raise HTTPException(409, "fetch_id was already used for a different snapshot")
+        return JobSyncResult(**previous.result)
+
+    state = await db.get(JobSyncState, (payload.source, payload.source_scope))
+    if state is None:
+        state = JobSyncState(source=payload.source, source_scope=payload.source_scope)
+        db.add(state)
+    for latest in (state.latest_snapshot_at, state.latest_observed_at):
+        if latest is not None and payload.snapshot_at < normalize_database_datetime(latest):
+            raise HTTPException(409, "Snapshot is older than the latest observed snapshot for this source scope")
+
+    now = datetime.now(timezone.utc)
+    record = JobSnapshot(
+        id=snapshot_id, source=payload.source, source_scope=payload.source_scope,
+        snapshot_at=payload.snapshot_at, received_at=now, payload=serialized,
+        raw_count=payload.raw_count, http_status=payload.http_status,
+        response_hash=payload.response_hash, status="rejected", result={},
+    )
+    db.add(record)
+    state.latest_observed_at = payload.snapshot_at
+    reason = None
+    if not payload.snapshot_complete or payload.scrape_error:
+        reason = payload.scrape_error or "Scraper did not complete the snapshot"
+    elif not 200 <= payload.http_status < 300:
+        reason = "Upstream HTTP response was not successful"
+    elif payload.raw_count != len(payload.jobs):
+        reason = "Raw job count does not match submitted job count"
+    elif not payload.response_hash:
+        reason = "Complete snapshots require an upstream response hash"
+
+    if reason is not None:
+        await supersede_candidate(state, db)
+        result = JobSyncResult(status="rejected", snapshot_id=snapshot_id, reason=reason,
+                               created=0, updated=0, deactivated=0)
+    else:
+        active_ids = set((await db.execute(select(Job.external_id).where(
+            Job.source == payload.source, Job.source_scope == payload.source_scope,
+            Job.is_active.is_(True),
+        ))).scalars().all())
+        incoming_ids = {job.external_id for job in payload.jobs}
+        baseline = state.baseline_count if state.baseline_count is not None else len(active_ids)
+        if state.baseline_count is None:
+            state.baseline_count = baseline
+        threshold = state.drop_threshold if state.drop_threshold is not None else settings.sync_drop_threshold
+        interval = state.confirmation_interval_seconds or settings.sync_confirmation_interval_seconds
+        drop_ratio = max(0, baseline - len(incoming_ids)) / baseline if baseline else 0
+        missing_ratio = len(active_ids - incoming_ids) / len(active_ids) if active_ids else 0
+        suspicious = bool(payload.jobs) and max(drop_ratio, missing_ratio) > threshold
+        confirmed = False
+        if suspicious:
+            candidate = await db.get(JobSnapshot, state.candidate_id) if state.candidate_id else None
+            same_candidate = (
+                candidate is not None and candidate.status == "quarantined"
+                and snapshot_ids(candidate.payload) == incoming_ids
+                and state.candidate_first_seen_at is not None
+                and state.candidate_first_snapshot_at is not None
+                and (now - normalize_database_datetime(state.candidate_first_seen_at)).total_seconds() <= interval * 3
+            )
+            if same_candidate:
+                # Both fetch timestamps and backend arrival times must span a full cycle.
+                confirmed = (
+                    payload.snapshot_at > normalize_database_datetime(candidate.snapshot_at)
+                    and (payload.snapshot_at - normalize_database_datetime(state.candidate_first_snapshot_at)).total_seconds() >= interval
+                    and (now - normalize_database_datetime(state.candidate_first_seen_at)).total_seconds() >= interval
+                )
+            first_seen = state.candidate_first_seen_at if same_candidate else now
+            first_snapshot = state.candidate_first_snapshot_at if same_candidate else payload.snapshot_at
+            await supersede_candidate(state, db)
+            if not confirmed:
+                state.candidate_id = snapshot_id
+                state.candidate_first_seen_at = first_seen
+                state.candidate_first_snapshot_at = first_snapshot
+                reason = (
+                    f"Suspicious snapshot: baseline={baseline}, received={len(incoming_ids)}, "
+                    f"drop={drop_ratio:.1%}, missing={missing_ratio:.1%}; awaiting independent confirmation"
+                )
+                result = JobSyncResult(status="quarantined", snapshot_id=snapshot_id, reason=reason,
+                                       created=0, updated=0, deactivated=0)
+        else:
+            await supersede_candidate(state, db)
+
+        if not suspicious or confirmed:
+            result = await apply_jobs(payload, db)
+            result.snapshot_id = snapshot_id
+            state.baseline_count = len(incoming_ids)
+            state.latest_snapshot_at = payload.snapshot_at
+
+    record.status = result.status
+    record.reason = result.reason
+    record.result = result.model_dump()
+    await db.commit()
+    return result
+
+
+async def approve_snapshot(snapshot_id: str, reason: str, db: AsyncSession) -> JobSyncResult:
+    if not reason.strip():
+        raise ValueError("An approval reason is required")
+    snapshot = await db.get(JobSnapshot, snapshot_id)
+    if snapshot is None:
+        raise ValueError("Snapshot not found")
+    await acquire_sync_lock(db, snapshot.source, snapshot.source_scope)
+    # Re-read after obtaining the scope lock; a waiting approval may have become stale.
+    await db.refresh(snapshot)
+    state = await db.get(JobSyncState, (snapshot.source, snapshot.source_scope))
+    if state is not None:
+        await db.refresh(state)
+    if state is None or state.candidate_id != snapshot.id or snapshot.status != "quarantined":
+        raise ValueError("Only the current quarantined snapshot can be approved")
+    interval = state.confirmation_interval_seconds or settings.sync_confirmation_interval_seconds
+    if (datetime.now(timezone.utc) - normalize_database_datetime(snapshot.received_at)).total_seconds() > interval * 3:
+        raise ValueError("Snapshot evidence has expired; fetch a fresh snapshot before approval")
+    for latest in (state.latest_snapshot_at, state.latest_observed_at):
+        if latest is not None and normalize_database_datetime(latest) > normalize_database_datetime(snapshot.snapshot_at):
+            raise ValueError("Snapshot has been superseded by newer data")
+    payload = JobSyncRequest.model_validate(snapshot.payload)
+    result = await apply_jobs(payload, db)
+    result.snapshot_id = snapshot.id
+    snapshot.status = "applied"
+    snapshot.result = result.model_dump()
+    snapshot.approved_at = datetime.now(timezone.utc)
+    snapshot.approval_reason = reason.strip()
+    clear_candidate(state)
+    state.baseline_count = len(payload.jobs)
+    state.latest_snapshot_at = payload.snapshot_at
+    await db.commit()
+    return result

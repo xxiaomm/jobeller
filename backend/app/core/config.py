@@ -19,6 +19,8 @@ class Settings(BaseSettings):
 
     secret_key: str = DEFAULT_SECRET_KEY
     scraper_api_key: str = DEFAULT_SCRAPER_API_KEY
+    sync_drop_threshold: float = Field(default=0.5, ge=0, lt=1)
+    sync_confirmation_interval_seconds: int = Field(default=3600, gt=0)
     access_token_expire_minutes: int = Field(default=15, gt=0)
     refresh_token_expire_days: int = Field(default=30, gt=0, le=90)
 

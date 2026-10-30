@@ -2,6 +2,7 @@ import argparse
 import sys
 import time
 from datetime import datetime, timezone
+from uuid import uuid4
 
 import httpx
 
@@ -17,29 +18,54 @@ def run(
     board_token: str, company_name: str, *, allow_empty_snapshot: bool = False
 ) -> dict[str, int]:
     snapshot_at = datetime.now(timezone.utc).isoformat()
-    raw_jobs = fetch_board_jobs(board_token)
-    jobs = [to_job_payload(raw_job, company_name, board_token) for raw_job in raw_jobs]
-    if not jobs and not allow_empty_snapshot:
-        raise ValueError(
-            "Empty snapshot blocked; existing jobs are unchanged. "
-            "After confirming the board has no jobs, rerun this company with --allow-empty-snapshot."
+    payload = {
+        "source": "greenhouse", "source_scope": board_token, "company": company_name,
+        "snapshot_at": snapshot_at, "fetch_id": str(uuid4()),
+        "jobs": [], "snapshot_complete": False, "raw_count": 0,
+        "http_status": 0, "response_hash": None,
+        "allow_empty_snapshot": allow_empty_snapshot,
+    }
+    raw_jobs = None
+    try:
+        raw_jobs = fetch_board_jobs(board_token)
+        payload.update(raw_count=raw_jobs.raw_count, http_status=raw_jobs.http_status,
+                       response_hash=raw_jobs.response_hash)
+        jobs = [to_job_payload(raw_job, company_name, board_token) for raw_job in raw_jobs]
+        if not jobs and not allow_empty_snapshot:
+            raise ValueError(
+                "Empty snapshot blocked; existing jobs are unchanged. "
+                "After confirming the board has no jobs, rerun this company with --allow-empty-snapshot."
+            )
+        payload.update(jobs=jobs, snapshot_complete=True)
+    except Exception as exc:
+        # Failure evidence resets any pending confirmation without applying job data.
+        evidence = raw_jobs if raw_jobs is not None else exc
+        payload.update(
+            raw_count=getattr(evidence, "raw_count", 0),
+            http_status=getattr(evidence, "http_status", 0),
+            response_hash=getattr(evidence, "response_hash", None),
+            scrape_error=str(exc)[:1000],
         )
+        try:
+            report = httpx.post(f"{API_URL}/api/jobs/sync", json=payload,
+                                headers={"Authorization": f"Bearer {API_KEY}"}, timeout=30)
+            report.raise_for_status()
+        except Exception as report_error:
+            print(f"Could not report failed snapshot: {report_error}", file=sys.stderr)
+        raise
 
     response = httpx.post(
         f"{API_URL}/api/jobs/sync",
-        json={
-            "source": "greenhouse",
-            "source_scope": board_token,
-            "company": company_name,
-            "snapshot_at": snapshot_at,
-            "jobs": jobs,
-            "allow_empty_snapshot": allow_empty_snapshot,
-        },
+        json=payload,
         headers={"Authorization": f"Bearer {API_KEY}"},
         timeout=30,
     )
     response.raise_for_status()
     result = response.json()
+    if result.get("status") != "applied":
+        raise ValueError(
+            f"Snapshot {result.get('snapshot_id')} {result.get('status')}: {result.get('reason')}"
+        )
 
     print(
         f"{company_name}: fetched {len(jobs)} jobs from Greenhouse "

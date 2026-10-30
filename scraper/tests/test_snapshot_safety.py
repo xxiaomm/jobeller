@@ -11,18 +11,23 @@ VALID_JOB = {"id": 123, "title": "Engineer", "absolute_url": "https://example.co
 
 
 class SnapshotSafetyTests(unittest.TestCase):
+    def assert_failure_only(self, post):
+        for call in post.call_args_list:
+            self.assertIs(call.kwargs["json"]["snapshot_complete"], False)
+            self.assertEqual(call.kwargs["json"]["jobs"], [])
+
     def response(self, data, status=200):
         return httpx.Response(status, json=data, request=httpx.Request("GET", "https://example.com"))
 
     def test_default_empty_snapshot_does_not_call_backend(self):
-        with patch.object(main, "fetch_board_jobs", return_value=[]), patch.object(main.httpx, "post") as post:
+        with patch.object(main, "fetch_board_jobs", return_value=greenhouse.FetchedJobs([], 200, "a" * 64)), patch.object(main.httpx, "post") as post:
             with self.assertRaisesRegex(ValueError, "Empty snapshot blocked"):
                 main.run("board", "Company")
-            post.assert_not_called()
+            self.assert_failure_only(post)
 
     def test_confirmed_empty_snapshot_is_forwarded_with_scope_and_credentials(self):
-        result = {"created": 0, "updated": 0, "deactivated": 3}
-        with patch.object(main, "fetch_board_jobs", return_value=[]), patch.object(
+        result = {"status": "applied", "created": 0, "updated": 0, "deactivated": 3}
+        with patch.object(main, "fetch_board_jobs", return_value=greenhouse.FetchedJobs([], 200, "a" * 64)), patch.object(
             main.httpx, "post", return_value=self.response(result)
         ) as post:
             self.assertEqual(main.run("board", "Company", allow_empty_snapshot=True)["deactivated"], 3)
@@ -33,17 +38,46 @@ class SnapshotSafetyTests(unittest.TestCase):
             self.assertIn("Authorization", post.call_args.kwargs["headers"])
 
     def test_nonempty_snapshot_still_syncs_normally(self):
-        result = {"created": 1, "updated": 0, "deactivated": 0}
+        result = {"status": "applied", "created": 1, "updated": 0, "deactivated": 0}
         with patch.object(main.httpx, "get", return_value=self.response({"jobs": [VALID_JOB]})), patch.object(
             main.httpx, "post", return_value=self.response(result)
         ) as post:
             self.assertEqual(main.run("board", "Company")["created"], 1)
             self.assertEqual(len(post.call_args.kwargs["json"]["jobs"]), 1)
             self.assertIs(post.call_args.kwargs["json"]["allow_empty_snapshot"], False)
+            payload = post.call_args.kwargs["json"]
+            self.assertTrue(payload["snapshot_complete"])
+            self.assertEqual(payload["raw_count"], 1)
+            self.assertEqual(payload["http_status"], 200)
+            self.assertEqual(len(payload["response_hash"]), 64)
+            self.assertIn("fetch_id", payload)
+
+    def test_quarantined_snapshot_is_not_reported_as_success(self):
+        result = {"status": "quarantined", "snapshot_id": "pending-id", "reason": "97% drop",
+                  "created": 0, "updated": 0, "deactivated": 0}
+        with patch.object(main.httpx, "get", return_value=self.response({"jobs": [VALID_JOB]})), patch.object(
+            main.httpx, "post", return_value=self.response(result)
+        ):
+            with self.assertRaisesRegex(ValueError, "pending-id quarantined"):
+                main.run("board", "Company")
+
+    def test_failure_reports_original_http_status_and_hash(self):
+        import hashlib
+        response = self.response({"error": "unavailable"}, status=503)
+        with patch.object(main.httpx, "get", return_value=response), patch.object(
+            main.httpx, "post", return_value=self.response({"status": "rejected"})
+        ) as post:
+            with self.assertRaises(ValueError):
+                main.run("board", "Company")
+            payload = post.call_args.kwargs["json"]
+            self.assertFalse(payload["snapshot_complete"])
+            self.assertEqual(payload["http_status"], 503)
+            self.assertEqual(payload["response_hash"], hashlib.sha256(response.content).hexdigest())
 
     def test_malformed_upstream_never_submits_even_when_empty_is_allowed(self):
         invalid_payloads = [
             [], {}, {"jobs": None}, {"jobs": {}}, {"jobs": [None]},
+            {"jobs": [VALID_JOB], "meta": {"total": 100}},
             {"jobs": [VALID_JOB, {}]}, {"jobs": [{**VALID_JOB, "id": None}]},
             {"jobs": [{**VALID_JOB, "title": ""}]},
             {"jobs": [{**VALID_JOB, "absolute_url": None}]},
@@ -56,7 +90,7 @@ class SnapshotSafetyTests(unittest.TestCase):
             ), patch.object(main.httpx, "post") as post:
                 with self.assertRaises(ValueError):
                     main.run("board", "Company", allow_empty_snapshot=True)
-                post.assert_not_called()
+                self.assert_failure_only(post)
 
     def test_http_and_invalid_json_errors_never_submit(self):
         responses = [self.response({}, status=503), httpx.Response(
@@ -68,13 +102,13 @@ class SnapshotSafetyTests(unittest.TestCase):
             ) as post:
                 with self.assertRaises((ValueError, httpx.HTTPStatusError)):
                     main.run("board", "Company", allow_empty_snapshot=True)
-                post.assert_not_called()
+                self.assert_failure_only(post)
         with patch.object(main.httpx, "get", side_effect=httpx.ConnectError("offline")), patch.object(
             main.httpx, "post"
         ) as post:
             with self.assertRaises(httpx.ConnectError):
                 main.run("board", "Company")
-            post.assert_not_called()
+            self.assert_failure_only(post)
 
     def test_cli_only_allows_override_for_single_company(self):
         for mode in ["--all", "--schedule", "--stats"]:
@@ -100,14 +134,14 @@ class SnapshotSafetyTests(unittest.TestCase):
             self.assertEqual(error.exception.code, 1)
 
     def test_empty_snapshot_failure_is_recorded_in_stats(self):
-        with patch.object(main, "fetch_board_jobs", return_value=[]), patch.object(main, "save_run_stats", return_value="stats.json"), patch.object(
+        with patch.object(main, "fetch_board_jobs", return_value=greenhouse.FetchedJobs([], 200, "a" * 64)), patch.object(main, "save_run_stats", return_value="stats.json"), patch.object(
             main.httpx, "post"
         ) as post:
             stats = main.run_companies([("board", "Company")])
             self.assertEqual(stats.companies_failed, 1)
             self.assertFalse(stats.companies[0].success)
             self.assertIn("Empty snapshot blocked", stats.companies[0].error)
-            post.assert_not_called()
+            self.assert_failure_only(post)
 
     def test_batch_cannot_enable_empty_override(self):
         with self.assertRaises(ValueError):

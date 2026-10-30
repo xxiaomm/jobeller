@@ -1,3 +1,5 @@
+from sync_helpers import complete_snapshot, sync_counts
+
 from datetime import datetime, timedelta, timezone
 from importlib import import_module
 
@@ -16,22 +18,22 @@ def sync_clock(monkeypatch):
         def now(cls, tz=None):
             return cls.current if tz else cls.current.replace(tzinfo=None)
 
-    monkeypatch.setattr(import_module("app.api.routes.jobs"), "datetime", Clock)
+    monkeypatch.setattr(import_module("app.services.job_sync"), "datetime", Clock)
     return Clock
 
 
 async def sync(client, jobs, *, company="Acme", allow_empty=False):
     response = await client.post(
         "/api/jobs/sync",
-        json={
+        json=complete_snapshot({
             "source": "test", "source_scope": "acme", "company": company,
             "snapshot_at": "2026-10-27T12:00:00Z", "jobs": jobs,
             "allow_empty_snapshot": allow_empty,
-        },
+        }),
         headers=SERVICE_HEADERS,
     )
     assert response.status_code == 200, response.text
-    return response.json()
+    return sync_counts(response)
 
 
 async def jobs_by_external_id(client):

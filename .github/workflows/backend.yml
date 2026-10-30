@@ -1,0 +1,32 @@
+name: Backend and scraper tests
+on:
+  push:
+  pull_request:
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: jobeller_test
+          POSTGRES_PASSWORD: jobeller_test
+          POSTGRES_DB: jobeller_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U jobeller_test -d jobeller_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      POSTGRES_TEST_URL: postgresql+asyncpg://jobeller_test:jobeller_test@localhost:5432/jobeller_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: '3.12'
+      - run: uv sync --frozen
+        working-directory: backend
+      - run: uv run --frozen pytest -q
+        working-directory: backend
+      - run: uv run --frozen python -m unittest discover -s tests -v
+        working-directory: scraper

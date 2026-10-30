@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import html
+import hashlib
 import re
 from html.parser import HTMLParser
 from typing import Any
@@ -10,6 +11,22 @@ import httpx
 BOARD_JOBS_URL = "https://boards-api.greenhouse.io/v1/boards/{board_token}/jobs"
 
 _BLOCK_TAGS = {"p", "div", "li", "br", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol"}
+
+
+class FetchedJobs(list):
+    def __init__(self, jobs, http_status: int, response_hash: str):
+        super().__init__(jobs)
+        self.http_status = http_status
+        self.response_hash = response_hash
+        self.raw_count = len(jobs)
+
+
+class InvalidSnapshot(ValueError):
+    def __init__(self, message, http_status, response_hash, raw_count):
+        super().__init__(message)
+        self.http_status = http_status
+        self.response_hash = response_hash
+        self.raw_count = raw_count
 
 
 class _TextExtractor(HTMLParser):
@@ -39,17 +56,28 @@ def strip_html(html_content: str) -> str:
     return text.strip()
 
 
-def fetch_board_jobs(board_token: str) -> list[dict[str, Any]]:
+def fetch_board_jobs(board_token: str) -> FetchedJobs:
     url = BOARD_JOBS_URL.format(board_token=board_token)
     response = httpx.get(url, params={"content": "true"}, timeout=30)
-    response.raise_for_status()
-    data = response.json()
-    if not isinstance(data, dict) or not isinstance(data.get("jobs"), list):
-        raise ValueError("Invalid Greenhouse response: expected an object with a jobs array")
-    jobs = data["jobs"]
-    for job in jobs:
-        validate_raw_job(job)
-    return jobs
+    response_hash = hashlib.sha256(response.content).hexdigest()
+    raw_count = 0
+    try:
+        response.raise_for_status()
+        data = response.json()
+        if not isinstance(data, dict) or not isinstance(data.get("jobs"), list):
+            raise ValueError("Invalid Greenhouse response: expected an object with a jobs array")
+        jobs = data["jobs"]
+        raw_count = len(jobs)
+        metadata = data.get("meta")
+        if isinstance(metadata, dict) and "total" in metadata:
+            total = metadata["total"]
+            if type(total) is not int or total != raw_count:
+                raise ValueError(f"Incomplete Greenhouse response: declared total={total}, received={raw_count}")
+        for job in jobs:
+            validate_raw_job(job)
+    except (ValueError, httpx.HTTPStatusError) as exc:
+        raise InvalidSnapshot(str(exc), response.status_code, response_hash, raw_count) from exc
+    return FetchedJobs(jobs, response.status_code, response_hash)
 
 
 def validate_raw_job(job: Any) -> None:

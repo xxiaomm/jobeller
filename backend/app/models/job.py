@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import Boolean, DateTime, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import Boolean, DateTime, Float, Integer, JSON, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -57,7 +57,33 @@ class JobSyncState(Base):
 
     source: Mapped[str] = mapped_column(String(50), primary_key=True)
     source_scope: Mapped[str] = mapped_column(String(255), primary_key=True)
-    latest_snapshot_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    latest_snapshot_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    latest_observed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    baseline_count: Mapped[Optional[int]] = mapped_column(Integer)
+    candidate_id: Mapped[Optional[str]] = mapped_column(String(36))
+    candidate_first_seen_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    candidate_first_snapshot_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    drop_threshold: Mapped[Optional[float]] = mapped_column(Float)
+    confirmation_interval_seconds: Mapped[Optional[int]] = mapped_column(Integer)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+class JobSnapshot(Base):
+    __tablename__ = "job_snapshots"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    source: Mapped[str] = mapped_column(String(50), index=True)
+    source_scope: Mapped[str] = mapped_column(String(255), index=True)
+    snapshot_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(String(20), index=True)
+    reason: Mapped[Optional[str]] = mapped_column(Text)
+    raw_count: Mapped[int] = mapped_column(Integer)
+    http_status: Mapped[int] = mapped_column(Integer)
+    response_hash: Mapped[Optional[str]] = mapped_column(String(64))
+    payload: Mapped[dict] = mapped_column(JSON)
+    result: Mapped[dict] = mapped_column(JSON)
+    approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    approval_reason: Mapped[Optional[str]] = mapped_column(Text)
