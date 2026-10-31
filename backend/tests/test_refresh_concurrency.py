@@ -109,3 +109,26 @@ async def test_grace_never_bypasses_session_or_user_checks(client, email_sender,
             user.is_active = False
         await db.commit()
     assert (await refresh(client, original)).status_code == 401
+
+
+async def test_deferred_logout_is_target_bound_and_cannot_erase_a_new_login_cookie(client, email_sender):
+    await create_user(client, email_sender)
+    original = client.cookies.get(REFRESH_COOKIE_NAME)
+    original_id, _ = parse_refresh_token(original)
+    payload = {"session_id": original_id, "clear_cookie": False}
+    first = await client.post("/api/auth/logout", json=payload)
+    assert first.status_code == 204 and "set-cookie" not in first.headers
+    assert (await refresh(client, original)).status_code == 401
+    login = await client.post("/api/auth/login", data={"username": "user@example.com", "password": "Password123!"})
+    assert login.status_code == 200
+    current = client.cookies.get(REFRESH_COOKIE_NAME)
+    assert current != original
+    # A stale retry arriving with a newer cookie must not revoke that newer session.
+    stale = await client.post("/api/auth/logout", json=payload)
+    assert stale.status_code == 204 and "set-cookie" not in stale.headers
+    assert client.cookies.get(REFRESH_COOKIE_NAME) == current
+    # An old request returning after login must not send a destructive Set-Cookie either.
+    delayed = await client.post("/api/auth/logout", json=payload, headers={"Cookie": f"{REFRESH_COOKIE_NAME}={original}"})
+    assert delayed.status_code == 204 and "set-cookie" not in delayed.headers
+    assert client.cookies.get(REFRESH_COOKIE_NAME) == current
+    assert (await refresh(client, current)).status_code == 200

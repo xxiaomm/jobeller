@@ -3,7 +3,7 @@ import re
 from string import punctuation
 from typing import Optional
 
-from pydantic import BaseModel, ConfigDict, EmailStr, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, StrictBool, field_validator
 
 
 PASSWORD_REQUIREMENTS = (
@@ -59,3 +59,8 @@ class OAuthStart(BaseModel):
 class Token(BaseModel):
     access_token: str
     token_type: str = "bearer"
+
+
+class LogoutRequest(BaseModel):
+    session_id: Optional[str] = Field(default=None, min_length=1, max_length=64)
+    clear_cookie: StrictBool = True

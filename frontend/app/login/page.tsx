@@ -8,13 +8,13 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { ApiError, apiFetch, googleLoginUrl } from "@/lib/api";
+import { ApiError, apiFetch } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 
 function LoginContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { login } = useAuth();
+  const { login, beginGoogleLogin } = useAuth();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -30,17 +30,10 @@ function LoginContent() {
     setIsSubmitting(true);
 
     try {
-      const body = new URLSearchParams({ username: email, password });
-      const response = await apiFetch("/api/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body,
-      });
-      const data = await response.json();
-      await login(data.access_token);
+      await login(email, password);
       router.push("/");
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Something went wrong");
+      setError(err instanceof Error ? err.message : "Something went wrong");
     } finally {
       setIsSubmitting(false);
     }
@@ -115,8 +108,17 @@ function LoginContent() {
           <Button
             type="button"
             variant="outline"
-            onClick={() => {
-              window.location.href = googleLoginUrl();
+            disabled={isSubmitting}
+            onClick={async () => {
+              setIsSubmitting(true);
+              setError(null);
+              try {
+                await beginGoogleLogin();
+              } catch (err) {
+                setError(err instanceof Error ? err.message : "Something went wrong");
+              } finally {
+                setIsSubmitting(false);
+              }
             }}
           >
             Continue with Google

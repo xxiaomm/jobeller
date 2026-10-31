@@ -27,7 +27,7 @@ from app.core.security import (
 )
 from app.db.session import get_db
 from app.models.user import User
-from app.schemas.auth import EmailRequest, Message, OAuthStart, Token, UserCreate, UserRead
+from app.schemas.auth import EmailRequest, LogoutRequest, Message, OAuthStart, Token, UserCreate, UserRead
 from app.services.email import EmailSender, get_email_sender
 from app.services.sessions import (
     REFRESH_COOKIE_NAME,
@@ -240,11 +240,16 @@ async def refresh_session(
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
 async def logout(
     response: Response,
+    payload: Optional[LogoutRequest] = None,
     refresh_token: Optional[str] = Cookie(None, alias=REFRESH_COOKIE_NAME),
     db: AsyncSession = Depends(get_db),
 ) -> None:
-    await revoke_auth_session(refresh_token, db)
-    delete_refresh_cookie(response)
+    await revoke_auth_session(refresh_token, db, payload.session_id if payload else None)
+    if payload is None or payload.clear_cookie:
+        delete_refresh_cookie(response)
+    else:
+        # Delayed offline-logout responses must not erase a newer login cookie.
+        response.headers["Cache-Control"] = "no-store"
 
 
 @router.get("/google/login")

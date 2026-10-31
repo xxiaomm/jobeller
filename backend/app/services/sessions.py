@@ -112,12 +112,16 @@ async def rotate_auth_session(
     return Token(access_token=create_access_token(user.id, user.auth_version, session.id))
 
 
-async def revoke_auth_session(refresh_token: str | None, db: AsyncSession) -> None:
+async def revoke_auth_session(
+    refresh_token: str | None, db: AsyncSession, expected_session_id: str | None = None,
+) -> None:
     if refresh_token is None:
         return
     try:
         session_id, secret = parse_refresh_token(refresh_token)
     except ValueError:
+        return
+    if expected_session_id is not None and session_id != expected_session_id:
         return
     session = await lock_auth_session(db, session_id)
     now = datetime.now(timezone.utc)

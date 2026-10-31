@@ -464,8 +464,25 @@ included — so no browser automation is needed for these.
   session ID alone cannot revoke a session. The frontend uses Web Locks to serialize
   refresh/logout requests across same-origin tabs and BroadcastChannel to clear
   other tabs on logout. Access tokens are never broadcast or stored persistently.
-  Browsers without these APIs retain backend concurrency protection. This does not
-  persist a pending logout across reloads when the server could not be reached.
+  Browsers without these APIs retain backend concurrency protection. Explicit
+  logout persists a noncredential intent before clearing local authentication;
+  reloads do not refresh a session while that marker exists. Network recovery and
+  bounded exponential retries complete server revocation. The acknowledged logout
+  marker remains until an explicit successful password login or a new Google-login
+  navigation. Both login paths first finish any outstanding logout under the same
+  session lock. Tokens are never stored in the marker; its session identifier only
+  binds retries to the original session. Pending logout also works across tabs via
+  storage events, with a noncredential cookie fallback when localStorage is blocked.
+  If all persistent storage is unavailable, the page reports that sign-out must be
+  completed online before closing it; an offline intent cannot survive reload in
+  that environment.
+
+  The browser's deferred logout sends optional JSON
+  `{ "session_id": "<original session ID>", "clear_cookie": false }`. The endpoint
+  still authenticates the cookie secret, only revokes a matching session, and omits
+  `Set-Cookie` so delayed logout responses cannot erase a new login cookie. Clients
+  omitting the body retain the existing cookie-deletion behavior. Deploy updated
+  backend and frontend together; this change needs no database migration.
 - `GET /api/auth/google/login` — redirects to Google's OAuth consent screen
 - `POST /api/auth/google/link` — starts explicit Google linking for the current user
 - `GET /api/auth/google/callback` — Google's redirect target; on success, creates the
