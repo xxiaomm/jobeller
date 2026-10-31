@@ -178,7 +178,7 @@ email as soon as a new job matches.
 
 4. **Run database migrations.** This connects to the Postgres container from step 1
    and applies every migration under `backend/migrations/versions/` in order —
-   currently eight migrations, which create the jobs, users, favorites, and auth
+   currently eleven migrations, which create the jobs, users, favorites, and auth
    session tables,
    add salary and visa fields, add email verification/session versioning, and add
    stable source scopes and snapshot state for reliable job synchronization.
@@ -515,7 +515,17 @@ refresh/logout ordering, predecessor rejection after grace, and migration round 
 - `company` / `title` / `level` / `location`: base filter fields
 - `min_years_experience` / `max_years_experience` / `education` / `employment_type`:
   years of experience, degree requirement, employment type
-- `url`: link to the job detail page (unique)
+- `url`: link to the job detail page; different job identities may share a URL.
+  Identity and upserts use `(source, source_scope, external_id)`, so multiple
+  sources/boards can collect the same application link without failing a batch.
+  Shared URLs are also allowed within one board when external IDs differ; list
+  results retain these separate records rather than merging their content.
 - `posted_at`: when the company posted the job; `first_seen_at` / `last_seen_at`: when
   the scraper first/most recently saw this job, used to detect closed postings
 - `is_active`: whether the job is still open
+
+Migration `0011` removes the global URL uniqueness constraint and preserves all
+existing jobs and the source/scope/external-ID unique constraint. Before deploying,
+run `cd backend && uv run alembic upgrade head`. Downgrading to `0010` restores URL
+uniqueness and fails transactionally if shared URLs exist; it never deletes or
+merges records automatically. Resolve those duplicates explicitly before a downgrade.

@@ -38,7 +38,7 @@ class Job(Base):
     salary_max: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     visa_type: Mapped[Optional[str]] = mapped_column(String(50), nullable=True, index=True)
 
-    url: Mapped[str] = mapped_column(String(1024), unique=True)
+    url: Mapped[str] = mapped_column(String(1024))
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     posted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
