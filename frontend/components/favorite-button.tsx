@@ -1,6 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
+import { useId } from "react";
 
 import { useAuth } from "@/lib/auth-context";
 import { useFavorites } from "@/lib/favorites-context";
@@ -26,8 +27,11 @@ function BookmarkIcon({ filled }: { filled: boolean }) {
 export function FavoriteButton({ jobId, className }: { jobId: number; className?: string }) {
   const router = useRouter();
   const { user } = useAuth();
-  const { isFavorited, toggle } = useFavorites();
+  const { isFavorited, isPending, errorFor, toggle } = useFavorites();
   const saved = isFavorited(jobId);
+  const pending = isPending(jobId);
+  const error = errorFor(jobId);
+  const errorId = useId();
 
   function handleClick() {
     if (!user) {
@@ -38,19 +42,25 @@ export function FavoriteButton({ jobId, className }: { jobId: number; className?
   }
 
   return (
-    <button
-      type="button"
-      aria-label={saved ? "Unsave job" : "Save job"}
-      aria-pressed={saved}
-      onClick={handleClick}
-      className={
-        className ??
-        "inline-flex shrink-0 items-center justify-center rounded-md border border-neutral-300 p-2 text-neutral-500 transition-colors hover:bg-neutral-50"
-      }
-    >
-      <span className={saved ? "text-neutral-900" : undefined}>
-        <BookmarkIcon filled={saved} />
-      </span>
-    </button>
+    <span className="inline-flex shrink-0 flex-col items-start gap-1">
+      <button
+        type="button"
+        aria-label={saved ? "Unsave job" : "Save job"}
+        aria-pressed={saved}
+        aria-busy={pending}
+        aria-describedby={error ? errorId : undefined}
+        disabled={!!user && pending}
+        onClick={handleClick}
+        className={
+          className ??
+          "inline-flex shrink-0 items-center justify-center rounded-md border border-neutral-300 p-2 text-neutral-500 transition-colors hover:bg-neutral-50"
+        }
+      >
+        <span className={saved ? "text-neutral-900" : undefined}>
+          <BookmarkIcon filled={saved} />
+        </span>
+      </button>
+      {error && <span id={errorId} role="alert" className="max-w-48 text-xs text-red-600">{error}</span>}
+    </span>
   );
 }

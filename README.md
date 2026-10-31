@@ -497,7 +497,13 @@ refresh/logout ordering, predecessor rejection after grace, and migration round 
 - `GET /api/auth/me` — current user, requires `Authorization: Bearer <token>`
 - `GET /api/favorites` — current user's saved jobs, requires authentication
 - `POST /api/favorites/{job_id}` / `DELETE /api/favorites/{job_id}` — save or remove
-  a job, requires authentication
+  a job, requires authentication. Both are idempotent: concurrent saves use the
+  existing `(user_id, job_id)` unique constraint with `ON CONFLICT DO NOTHING`,
+  and removing an absent favorite returns 204. Conflicting save/remove requests
+  follow database execution order. No new migration is required. The UI blocks
+  repeated clicks for a pending job and restores its previous state with a retry
+  message if the request fails. Real PostgreSQL tests cover overlapping saves,
+  repeated removals, and user isolation.
 
 ## Data model: `Job`
 

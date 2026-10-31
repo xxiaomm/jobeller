@@ -5,6 +5,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
 } from "react";
 
@@ -14,6 +15,8 @@ import { useAuth } from "@/lib/auth-context";
 type FavoritesContextValue = {
   isLoading: boolean;
   isFavorited: (jobId: number) => boolean;
+  isPending: (jobId: number) => boolean;
+  errorFor: (jobId: number) => string | undefined;
   toggle: (jobId: number) => Promise<void>;
 };
 
@@ -22,31 +25,40 @@ const FavoritesContext = createContext<FavoritesContextValue | null>(null);
 export function FavoritesProvider({ children }: { children: React.ReactNode }) {
   const { token } = useAuth();
   const [favoriteIds, setFavoriteIds] = useState<Set<number>>(new Set());
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(!!token);
+  const [pendingIds, setPendingIds] = useState<Set<number>>(new Set());
+  const [errors, setErrors] = useState<Map<number, string>>(new Map());
+  const operations = useRef(new Map<number, object>());
 
   useEffect(() => {
-    if (!token) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setFavoriteIds(new Set());
-      return;
-    }
-
+    const activeOperations = operations.current;
+    activeOperations.clear();
     let cancelled = false;
-    setIsLoading(true);
-
-    fetchFavoriteJobs(token)
-      .then((jobs) => {
-        if (!cancelled) setFavoriteIds(new Set(jobs.map((job) => job.id)));
-      })
-      .catch(() => {
-        if (!cancelled) setFavoriteIds(new Set());
-      })
-      .finally(() => {
-        if (!cancelled) setIsLoading(false);
-      });
+    queueMicrotask(() => {
+      if (cancelled) return;
+      setPendingIds(new Set());
+      setErrors(new Map());
+      if (!token) {
+        setFavoriteIds(new Set());
+        setIsLoading(false);
+        return;
+      }
+      setIsLoading(true);
+      void fetchFavoriteJobs(token)
+        .then((jobs) => {
+          if (!cancelled) setFavoriteIds(new Set(jobs.map((job) => job.id)));
+        })
+        .catch(() => {
+          if (!cancelled) setFavoriteIds(new Set());
+        })
+        .finally(() => {
+          if (!cancelled) setIsLoading(false);
+        });
+    });
 
     return () => {
       cancelled = true;
+      activeOperations.clear();
     };
   }, [token]);
 
@@ -54,7 +66,15 @@ export function FavoritesProvider({ children }: { children: React.ReactNode }) {
 
   const toggle = useCallback(
     async (jobId: number) => {
-      if (!token) return;
+      if (!token || isLoading || operations.current.has(jobId)) return;
+      const operation = {};
+      operations.current.set(jobId, operation);
+      setPendingIds((prev) => new Set(prev).add(jobId));
+      setErrors((prev) => {
+        const next = new Map(prev);
+        next.delete(jobId);
+        return next;
+      });
       const wasFavorited = favoriteIds.has(jobId);
 
       setFavoriteIds((prev) => {
@@ -68,19 +88,36 @@ export function FavoritesProvider({ children }: { children: React.ReactNode }) {
         if (wasFavorited) await removeFavorite(jobId, token);
         else await addFavorite(jobId, token);
       } catch {
+        if (operations.current.get(jobId) !== operation) return;
         setFavoriteIds((prev) => {
           const next = new Set(prev);
           if (wasFavorited) next.add(jobId);
           else next.delete(jobId);
           return next;
         });
+        setErrors((prev) => new Map(prev).set(jobId, "Could not update saved job. Please try again."));
+      } finally {
+        if (operations.current.get(jobId) === operation) {
+          operations.current.delete(jobId);
+          setPendingIds((prev) => {
+            const next = new Set(prev);
+            next.delete(jobId);
+            return next;
+          });
+        }
       }
     },
-    [token, favoriteIds],
+    [token, favoriteIds, isLoading],
   );
 
   return (
-    <FavoritesContext.Provider value={{ isLoading, isFavorited, toggle }}>
+    <FavoritesContext.Provider
+      value={{
+        isLoading, isFavorited, toggle,
+        isPending: (jobId) => isLoading || pendingIds.has(jobId),
+        errorFor: (jobId) => errors.get(jobId),
+      }}
+    >
       {children}
     </FavoritesContext.Provider>
   );

@@ -2,6 +2,8 @@ from typing import List
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import delete, select
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
@@ -39,12 +41,14 @@ async def add_favorite(
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
 
-    existing = await db.scalar(
-        select(Favorite).where(Favorite.user_id == current_user.id, Favorite.job_id == job_id)
+    insert = postgresql_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
+    # Let the unique constraint arbitrate concurrent requests in one statement.
+    await db.execute(
+        insert(Favorite)
+        .values(user_id=current_user.id, job_id=job_id)
+        .on_conflict_do_nothing(index_elements=["user_id", "job_id"])
     )
-    if existing is None:
-        db.add(Favorite(user_id=current_user.id, job_id=job_id))
-        await db.commit()
+    await db.commit()
 
     return FavoriteStatus(job_id=job_id, favorited=True)
 

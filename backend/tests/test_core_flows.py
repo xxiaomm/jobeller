@@ -180,6 +180,10 @@ async def test_favorites_require_auth_and_can_be_added_and_removed(client: Async
     added = await client.post(f"/api/favorites/{job['id']}", headers=headers)
     assert added.status_code == 200
     assert added.json() == {"job_id": job["id"], "favorited": True}
+    repeated = await client.post(f"/api/favorites/{job['id']}", headers=headers)
+    assert repeated.status_code == 200
+    assert repeated.json() == added.json()
+    assert (await client.post("/api/favorites/2147483647", headers=headers)).status_code == 404
 
     favorites = await client.get("/api/favorites", headers=headers)
     assert favorites.status_code == 200
@@ -187,6 +191,7 @@ async def test_favorites_require_auth_and_can_be_added_and_removed(client: Async
 
     removed = await client.delete(f"/api/favorites/{job['id']}", headers=headers)
     assert removed.status_code == 204
+    assert (await client.delete(f"/api/favorites/{job['id']}", headers=headers)).status_code == 204
     assert (await client.get("/api/favorites", headers=headers)).json() == []
 
 
