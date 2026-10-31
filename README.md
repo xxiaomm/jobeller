@@ -438,15 +438,33 @@ included — so no browser automation is needed for these.
   15-minute JWT access token and sets a rotating HttpOnly refresh cookie backed by a
   revocable server-side session. The frontend keeps the access token only in memory.
 - `POST /api/auth/refresh` — rotates the HttpOnly refresh token and returns a new
-  short-lived access token
+  short-lived access token. Refresh and logout lock the same session row in
+  PostgreSQL. A fixed 10-second window makes concurrent current/predecessor refresh
+  requests return the same successor cookie; requests within this window do not
+  rotate again or extend the window. The predecessor is rejected after the window.
+  `REFRESH_ROTATION_GRACE_SECONDS` is configurable from 1 to 30 seconds. The database
+  stores only token hashes; an HMAC using the server secret reconstructs the same
+  successor for a valid retry. Expiry, revocation, and user-version checks still
+  apply on every refresh, and the absolute session expiry is not extended.
 - `POST /api/auth/logout` — revokes the current server-side session and deletes the
-  refresh cookie; access tokens from that session immediately stop working
+  refresh cookie; access tokens from that session immediately stop working.
+  Logout validates the current credential (or its still-valid predecessor), so a
+  session ID alone cannot revoke a session. The frontend uses Web Locks to serialize
+  refresh/logout requests across same-origin tabs and BroadcastChannel to clear
+  other tabs on logout. Access tokens are never broadcast or stored persistently.
+  Browsers without these APIs retain backend concurrency protection. This does not
+  persist a pending logout across reloads when the server could not be reached.
 - `GET /api/auth/google/login` — redirects to Google's OAuth consent screen
 - `POST /api/auth/google/link` — starts explicit Google linking for the current user
 - `GET /api/auth/google/callback` — Google's redirect target; on success, creates the
   same cookie-backed session and redirects to `{FRONTEND_URL}/auth/callback` without
   putting credentials in the URL. The signed OAuth state must match the short-lived,
   HttpOnly browser cookie created by `/google/login`.
+
+Migration `0010` adds nullable predecessor-hash/grace-deadline columns and preserves
+existing sessions. Run `cd backend && uv run alembic upgrade head` before deploying
+the updated backend. PostgreSQL integration tests cover concurrent refreshes,
+refresh/logout ordering, predecessor rejection after grace, and migration round trips.
 - `GET /api/auth/me` — current user, requires `Authorization: Bearer <token>`
 - `GET /api/favorites` — current user's saved jobs, requires authentication
 - `POST /api/favorites/{job_id}` / `DELETE /api/favorites/{job_id}` — save or remove

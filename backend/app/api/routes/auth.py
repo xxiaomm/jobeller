@@ -18,7 +18,6 @@ from app.api.deps import get_current_user
 from app.core.config import settings
 from app.core.rate_limit import RateLimiter, get_rate_limiter
 from app.core.security import (
-    create_access_token,
     create_email_verification_token,
     create_oauth_state,
     decode_email_verification_token,
@@ -27,17 +26,15 @@ from app.core.security import (
     verify_password,
 )
 from app.db.session import get_db
-from app.models.user import AuthSession, User
+from app.models.user import User
 from app.schemas.auth import EmailRequest, Message, OAuthStart, Token, UserCreate, UserRead
 from app.services.email import EmailSender, get_email_sender
 from app.services.sessions import (
     REFRESH_COOKIE_NAME,
     delete_refresh_cookie,
-    hash_refresh_secret,
     issue_auth_session,
-    new_refresh_token,
-    parse_refresh_token,
-    set_refresh_cookie,
+    rotate_auth_session,
+    revoke_auth_session,
 )
 
 logger = logging.getLogger(__name__)
@@ -237,46 +234,7 @@ async def refresh_session(
     refresh_token: Optional[str] = Cookie(None, alias=REFRESH_COOKIE_NAME),
     db: AsyncSession = Depends(get_db),
 ) -> Token:
-    credentials_exception = HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Invalid or expired session",
-    )
-    if refresh_token is None:
-        raise credentials_exception
-    try:
-        session_id, secret = parse_refresh_token(refresh_token)
-    except ValueError as exc:
-        raise credentials_exception from exc
-
-    session = await db.get(AuthSession, session_id)
-    now = datetime.now(timezone.utc)
-    if session is None:
-        raise credentials_exception
-    expires_at = session.expires_at
-    if expires_at.tzinfo is None:
-        expires_at = expires_at.replace(tzinfo=timezone.utc)
-    user = await db.get(User, session.user_id)
-    if (
-        session.revoked_at is not None
-        or expires_at <= now
-        or user is None
-        or not user.is_active
-        or user.auth_version != session.auth_version
-        or not secrets.compare_digest(
-            session.refresh_token_hash,
-            hash_refresh_secret(secret),
-        )
-    ):
-        raise credentials_exception
-
-    rotated_token, rotated_hash = new_refresh_token(session.id)
-    session.refresh_token_hash = rotated_hash
-    session.last_used_at = now
-    await db.commit()
-    set_refresh_cookie(response, rotated_token, expires_at)
-    return Token(
-        access_token=create_access_token(user.id, user.auth_version, session.id)
-    )
+    return await rotate_auth_session(refresh_token, db, response)
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
@@ -285,16 +243,7 @@ async def logout(
     refresh_token: Optional[str] = Cookie(None, alias=REFRESH_COOKIE_NAME),
     db: AsyncSession = Depends(get_db),
 ) -> None:
-    if refresh_token is not None:
-        try:
-            session_id, _ = parse_refresh_token(refresh_token)
-        except ValueError:
-            session_id = None
-        if session_id is not None:
-            session = await db.get(AuthSession, session_id)
-            if session is not None and session.revoked_at is None:
-                session.revoked_at = datetime.now(timezone.utc)
-                await db.commit()
+    await revoke_auth_session(refresh_token, db)
     delete_refresh_cookie(response)
 
 

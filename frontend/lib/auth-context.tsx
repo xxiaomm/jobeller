@@ -10,6 +10,7 @@ import {
 } from "react";
 
 import { apiFetch, isAuthenticationError } from "@/lib/api";
+import { createLogoutChannel, withSessionLock } from "@/lib/session-coordination";
 
 type User = {
   id: number;
@@ -47,6 +48,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const retryAttempt = useRef(0);
   const retryTimeout = useRef<number | null>(null);
   const retryRefresh = useRef<() => void>(() => undefined);
+  const logoutChannel = useRef<ReturnType<typeof createLogoutChannel> | null>(null);
 
   const clearSession = useCallback(() => {
     sessionRefreshEnabled.current = false;
@@ -96,8 +98,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setIsLoading(true);
       let finishLoading = true;
       try {
-        const response = await apiFetch("/api/auth/refresh", { method: "POST" });
-        const data = await response.json();
+        const data = await withSessionLock(async () => {
+          // A queued tab may have logged out while another tab held the lock.
+          if (sessionGeneration.current !== generation || !sessionRefreshEnabled.current) return null;
+          const response = await apiFetch("/api/auth/refresh", {
+            method: "POST", signal: AbortSignal.timeout(15_000),
+          });
+          return response.json();
+        });
+        if (!data) return false;
         const established = await establishSession(data.access_token, generation);
         if (established) cancelRetry();
         return established;
@@ -127,6 +136,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       void refreshSession();
     };
   }, [refreshSession]);
+
+  useEffect(() => {
+    const channel = createLogoutChannel(() => {
+      sessionGeneration.current += 1;
+      cancelRetry();
+      clearSession();
+      setIsLoading(false);
+    });
+    logoutChannel.current = channel;
+    return () => {
+      channel.close();
+      logoutChannel.current = null;
+    };
+  }, [cancelRetry, clearSession]);
 
   useEffect(() => {
     void refreshSession();
@@ -169,8 +192,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     cancelRetry();
     clearSession();
     setIsLoading(false);
+    logoutChannel.current?.notifyLogout();
     try {
-      await apiFetch("/api/auth/logout", { method: "POST" });
+      await withSessionLock(() => apiFetch("/api/auth/logout", {
+        method: "POST", signal: AbortSignal.timeout(15_000),
+      }));
     } catch {
       // Local auth state is still cleared if the server is temporarily unreachable.
     }

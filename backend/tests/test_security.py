@@ -253,7 +253,8 @@ async def test_refresh_rotates_cookie_and_logout_revokes_access_token(
         headers={"Cookie": f"{REFRESH_COOKIE_NAME}={original_refresh_token}"},
     ) as replay_client:
         replay = await replay_client.post("/api/auth/refresh")
-    assert replay.status_code == 401
+    assert replay.status_code == 200
+    assert replay.cookies.get(REFRESH_COOKIE_NAME) == rotated_refresh_token
 
     refreshed_access_token = refreshed.json()["access_token"]
     assert (

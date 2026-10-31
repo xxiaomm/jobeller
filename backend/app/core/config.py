@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     sync_confirmation_interval_seconds: int = Field(default=3600, gt=0)
     access_token_expire_minutes: int = Field(default=15, gt=0)
     refresh_token_expire_days: int = Field(default=30, gt=0, le=90)
+    refresh_rotation_grace_seconds: int = Field(default=10, ge=1, le=30)
 
     login_rate_limit: int = Field(default=5, gt=0)
     login_rate_window_seconds: int = Field(default=60, gt=0)

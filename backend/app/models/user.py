@@ -38,6 +38,8 @@ class AuthSession(Base):
     )
     auth_version: Mapped[int] = mapped_column(Integer)
     refresh_token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    previous_refresh_token_hash: Mapped[Optional[str]] = mapped_column(String(64))
+    previous_refresh_valid_until: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     revoked_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
