@@ -143,7 +143,14 @@ async def sync_snapshot(payload: JobSyncRequest, db: AsyncSession) -> JobSyncRes
     previous = await db.get(JobSnapshot, snapshot_id)
     if previous is not None:
         if previous.payload != serialized:
-            raise HTTPException(409, "fetch_id was already used for a different snapshot")
+            # Existing audit rows predate URL/UTC normalization. Identical retries
+            # must still be idempotent after the write-validation upgrade.
+            try:
+                normalized_previous = JobSyncRequest.model_validate(previous.payload).model_dump(mode="json")
+            except ValueError:
+                normalized_previous = None
+            if normalized_previous != serialized:
+                raise HTTPException(409, "fetch_id was already used for a different snapshot")
         return JobSyncResult(**previous.result)
 
     state = await db.get(JobSyncState, (payload.source, payload.source_scope))

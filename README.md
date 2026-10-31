@@ -410,6 +410,18 @@ included — so no browser automation is needed for these.
   `is_active`, plus pagination via `page`/`page_size`
 - `GET /api/jobs/{id}` — job detail
 - `POST /api/jobs` — create a job (for admin tooling); requires the service Bearer key
+  Job writes require nonblank source/scope/external ID/company/title and enforce
+  database string limits (title/company/location/scope/ID: 255; source and
+  level/education/employment type/visa type: 50; URL: 1024). Salaries and experience
+  are nonnegative JSON integers within PostgreSQL's signed 32-bit range; when both
+  endpoints exist, the minimum cannot exceed the maximum. One-sided ranges and zero
+  are allowed. URLs must be valid HTTP(S) addresses and are stored as normalized
+  strings, with the final encoded length checked again. Blank optional labels become
+  null, posting timestamps normalize to UTC (naive timestamps are treated as UTC),
+  and NUL characters are rejected. Invalid writes return field/index-specific `422`
+  details. A single invalid job rejects the whole sync snapshot before any job,
+  snapshot record, or sync-state write. These checks apply only to writes so legacy
+  data remains readable; no database migration is required.
 - `POST /api/jobs/sync` — bulk upsert jobs by
   `(source, source_scope, external_id)`; used by `scraper/` to idempotently re-run
   fetches. Pass `source`, stable `source_scope`, `company`, timezone-aware

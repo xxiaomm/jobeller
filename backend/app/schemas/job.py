@@ -1,17 +1,30 @@
-from datetime import datetime
-from typing import List, Literal, Optional
+from datetime import datetime, timezone
+from typing import Annotated, List, Literal, Optional
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, model_validator
+from pydantic import (
+    AnyHttpUrl, AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, TypeAdapter,
+    field_validator, model_validator,
+)
+
+
+NonNegativeDbInteger = Annotated[int, Field(strict=True, ge=0, le=2_147_483_647)]
+JOB_URL = TypeAdapter(AnyHttpUrl)
+
+
+def validate_database_text(value):
+    if isinstance(value, str) and "\x00" in value:
+        raise ValueError("must not contain null characters")
+    return value
 
 
 class JobBase(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
-    source: str = Field(min_length=1, max_length=50)
-    source_scope: str = Field(min_length=1, max_length=255)
-    external_id: str = Field(min_length=1, max_length=255)
-    company: str = Field(min_length=1, max_length=255)
+    source: str
+    source_scope: str
+    external_id: str
+    company: str
     title: str
     level: Optional[str] = None
     location: Optional[str] = None
@@ -29,7 +42,63 @@ class JobBase(BaseModel):
 
 
 class JobCreate(JobBase):
-    pass
+    # Write-only constraints: historic rows must still be readable via JobRead.
+    source: str = Field(min_length=1, max_length=50)
+    source_scope: str = Field(min_length=1, max_length=255)
+    external_id: str = Field(min_length=1, max_length=255)
+    company: str = Field(min_length=1, max_length=255)
+    title: str = Field(min_length=1, max_length=255)
+    level: Optional[str] = Field(default=None, max_length=50)
+    location: Optional[str] = Field(default=None, max_length=255)
+    education: Optional[str] = Field(default=None, max_length=50)
+    employment_type: Optional[str] = Field(default=None, max_length=50)
+    visa_type: Optional[str] = Field(default=None, max_length=50)
+    min_years_experience: Optional[NonNegativeDbInteger] = None
+    max_years_experience: Optional[NonNegativeDbInteger] = None
+    salary_min: Optional[NonNegativeDbInteger] = None
+    salary_max: Optional[NonNegativeDbInteger] = None
+    url: str = Field(min_length=1, max_length=1024)
+    is_active: StrictBool = True
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def reject_null_characters(cls, value):
+        return validate_database_text(value)
+
+    @field_validator("level", "location", "education", "employment_type", "visa_type")
+    @classmethod
+    def normalize_optional_text(cls, value: Optional[str]) -> Optional[str]:
+        return value or None
+
+    @field_validator("url")
+    @classmethod
+    def validate_url(cls, value: str) -> str:
+        # Persist an ordinary string, not a Pydantic URL object. Check the final
+        # length too: IDN/percent encoding can expand a Unicode URL beyond 1024.
+        normalized = str(JOB_URL.validate_python(value))
+        if len(normalized) > 1024:
+            raise ValueError("URL must not exceed 1024 characters after normalization")
+        return normalized
+
+    @field_validator("posted_at")
+    @classmethod
+    def normalize_posted_at(cls, value: Optional[datetime]) -> Optional[datetime]:
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+
+    @model_validator(mode="after")
+    def validate_ranges(self) -> "JobCreate":
+        if self.salary_min is not None and self.salary_max is not None and self.salary_min > self.salary_max:
+            raise ValueError("salary_min must not exceed salary_max")
+        if (
+            self.min_years_experience is not None and self.max_years_experience is not None
+            and self.min_years_experience > self.max_years_experience
+        ):
+            raise ValueError("min_years_experience must not exceed max_years_experience")
+        return self
 
 
 class JobRead(JobBase):
@@ -64,6 +133,11 @@ class JobSyncRequest(BaseModel):
     response_hash: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     fetch_id: UUID
     scrape_error: Optional[str] = Field(default=None, max_length=1000)
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def reject_null_characters(cls, value):
+        return validate_database_text(value)
 
     @model_validator(mode="after")
     def validate_snapshot(self) -> "JobSyncRequest":
