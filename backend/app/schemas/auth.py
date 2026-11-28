@@ -14,8 +14,12 @@ PASSWORD_REQUIREMENTS = (
 
 class UserCreate(BaseModel):
     email: EmailStr
-    password: str
     full_name: Optional[str] = None
+
+
+class CompleteSignup(BaseModel):
+    token: str
+    password: str
 
     @field_validator("password")
     @classmethod

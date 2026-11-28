@@ -153,7 +153,8 @@ email as soon as a new job matches.
       on (`http://localhost:3001` by default) — the backend redirects here after a
       successful Google login.
 
-   Email/password registration now requires email verification. Configure
+   Email/password registration sends a link to verify the email and choose a
+   password. Opening the link does not activate the account. Configure
    `BACKEND_URL` to the public backend origin and set `SMTP_HOST`, `SMTP_PORT`, and
    `SMTP_FROM_EMAIL` (plus SMTP credentials when required). In development, leaving
    `SMTP_HOST` empty writes the verification link to the backend log. Production
@@ -442,10 +443,10 @@ included — so no browser automation is needed for these.
   not successful applications; the scraper records them as unsuccessful runs.
   Reusing the same `fetch_id` with an identical payload returns its recorded outcome;
   changing its payload returns `409`. Superseded candidates return `superseded`.
-- `POST /api/auth/signup` — creates an unverified email/password account and sends a
-  verification email; it does not create a login session
-- `GET /api/auth/verify-email` / `POST /api/auth/resend-verification` — complete or
-  restart email verification
+- `POST /api/auth/signup` — accepts an email and optional name and sends a verification link
+- `GET /api/auth/verify-email` — redirects from the email link to the password setup page
+- `POST /api/auth/verify-email` — accepts the link token and a new password, and activates the account once
+- `POST /api/auth/resend-verification` — sends a new link for a pending account
 - `POST /api/auth/login` — email + password login for verified accounts; returns a
   15-minute JWT access token and sets a rotating HttpOnly refresh cookie backed by a
   revocable server-side session. The frontend keeps the access token only in memory.

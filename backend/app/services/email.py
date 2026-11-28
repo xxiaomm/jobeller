@@ -30,7 +30,7 @@ class SMTPEmailSender:
         message["From"] = settings.smtp_from_email
         message["To"] = recipient
         message.set_content(
-            "Verify your Jobeller email by opening this link:\n\n"
+            "Open this link to verify your Jobeller email and set your password:\n\n"
             f"{verification_url}\n\n"
             f"This link expires in {settings.email_verification_expire_hours} hours."
         )

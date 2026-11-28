@@ -20,6 +20,7 @@ from app.core.config import Settings, settings
 from app.core.rate_limit import get_rate_limiter
 from app.main import app
 from app.services.sessions import REFRESH_COOKIE_NAME
+from test_core_flows import verification_token
 
 
 class MemoryRateLimiter:
@@ -217,8 +218,9 @@ async def test_refresh_rotates_cookie_and_logout_revokes_access_token(
         "/api/auth/signup",
         json={"email": email, "password": "Password123!"},
     )
-    verification = urlparse(email_sender.verification_urls[email][-1])
-    await client.get(f"{verification.path}?{verification.query}")
+    assert (await client.post("/api/auth/verify-email", json={
+        "token": verification_token(email_sender, email), "password": "Password123!",
+    })).status_code == 200
 
     login = await client.post(
         "/api/auth/login",
@@ -286,8 +288,9 @@ async def test_verified_password_account_requires_explicit_google_link(
         "/api/auth/signup",
         json={"email": email, "password": "Password123!"},
     )
-    verification = urlparse(email_sender.verification_urls[email][-1])
-    await client.get(f"{verification.path}?{verification.query}")
+    assert (await client.post("/api/auth/verify-email", json={
+        "token": verification_token(email_sender, email), "password": "Password123!",
+    })).status_code == 200
     password_login = await client.post(
         "/api/auth/login",
         data={"username": email, "password": "Password123!"},

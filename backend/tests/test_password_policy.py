@@ -1,9 +1,8 @@
-from urllib.parse import urlparse
-
 import pytest
 from httpx import AsyncClient
 
 from app.core.security import hash_password, verify_password
+from test_core_flows import verification_token
 
 
 @pytest.mark.parametrize("password", [
@@ -11,22 +10,21 @@ from app.core.security import hash_password, verify_password
     "lowercase1!", "UPPERCASE1!", "NoDigitsHere!", "NoSymbols123",
     "Abcdefg12 ", "Abcdefg12中", "a" * 73, "中" * 25,
 ])
-async def test_signup_rejects_invalid_password_without_creating_account(
+async def test_invalid_password_does_not_consume_verification_link(
     client: AsyncClient, email_sender, password: str,
 ) -> None:
     email = "policy@example.com"
+    assert (await client.post("/api/auth/signup", json={"email": email})).status_code == 201
+    token = verification_token(email_sender, email)
     rejected = await client.post(
-        "/api/auth/signup", json={"email": email, "password": password},
+        "/api/auth/verify-email", json={"token": token, "password": password},
     )
     assert rejected.status_code == 422
     assert "Password must be 10–16 characters" in rejected.json()["detail"][0]["msg"]
-    assert email_sender.verification_urls == {}
-
-    # A rejected request must not reserve the email or create an account.
     accepted = await client.post(
-        "/api/auth/signup", json={"email": email, "password": "Password123!"},
+        "/api/auth/verify-email", json={"token": token, "password": "Password123!"},
     )
-    assert accepted.status_code == 201
+    assert accepted.status_code == 200
 
 
 @pytest.mark.parametrize("password", ["Abcdef12!@", "Abcdefghijkl12!@", "Abcdef12!😀"])
@@ -35,11 +33,12 @@ async def test_valid_password_can_register_verify_and_login(
 ) -> None:
     email = "valid@example.com"
     signup = await client.post(
-        "/api/auth/signup", json={"email": email, "password": password},
+        "/api/auth/signup", json={"email": email},
     )
     assert signup.status_code == 201
-    verification = urlparse(email_sender.verification_urls[email][-1])
-    assert (await client.get(f"{verification.path}?{verification.query}")).status_code == 307
+    assert (await client.post("/api/auth/verify-email", json={
+        "token": verification_token(email_sender, email), "password": password,
+    })).status_code == 200
     login = await client.post(
         "/api/auth/login", data={"username": email, "password": password},
     )

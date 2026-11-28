@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import secrets
+from asyncio import to_thread
 from collections.abc import AsyncGenerator
 from datetime import datetime, timezone
 from typing import Optional
@@ -11,7 +12,7 @@ import httpx
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
 from fastapi.security import OAuth2PasswordRequestForm
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
@@ -27,7 +28,7 @@ from app.core.security import (
 )
 from app.db.session import get_db
 from app.models.user import User
-from app.schemas.auth import EmailRequest, LogoutRequest, Message, OAuthStart, Token, UserCreate, UserRead
+from app.schemas.auth import CompleteSignup, EmailRequest, LogoutRequest, Message, OAuthStart, Token, UserCreate, UserRead
 from app.services.email import EmailSender, get_email_sender
 from app.services.sessions import (
     REFRESH_COOKIE_NAME,
@@ -113,7 +114,6 @@ async def signup(
 
     user = User(
         email=email,
-        hashed_password=hash_password(payload.password),
         full_name=payload.full_name,
     )
     db.add(user)
@@ -131,7 +131,7 @@ async def signup(
                 "Use resend verification to try again."
             ),
         ) from exc
-    return Message(message="Check your email to verify your account before logging in.")
+    return Message(message="Check your email for a link to verify your account and set your password.")
 
 
 @router.post("/resend-verification", response_model=Message)
@@ -164,27 +164,48 @@ async def resend_verification(
 
 
 @router.get("/verify-email")
-async def verify_email(token: str, db: AsyncSession = Depends(get_db)) -> RedirectResponse:
-    try:
-        user_id, email, auth_version = decode_email_verification_token(token)
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+async def verify_email(token: str) -> RedirectResponse:
+    fragment = urlencode({"token": token})
+    return RedirectResponse(
+        f"{settings.frontend_url}/auth/verify-email#{fragment}",
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+    )
 
-    user = await db.get(User, user_id)
-    if (
-        user is None
-        or user.email != normalized_email(email)
-        or user.auth_version != auth_version
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid or expired verification token",
-        )
-    if user.email_verified_at is None:
-        user.email_verified_at = datetime.now(timezone.utc)
-        user.auth_version += 1
-        await db.commit()
-    return RedirectResponse(f"{settings.frontend_url}/login?verified=1")
+
+@router.post("/verify-email", response_model=Message)
+async def complete_signup(
+    payload: CompleteSignup, db: AsyncSession = Depends(get_db)
+) -> Message:
+    invalid_token = HTTPException(status_code=400, detail="Invalid or expired verification link")
+    try:
+        user_id, email, auth_version = decode_email_verification_token(payload.token)
+    except ValueError as exc:
+        raise invalid_token from exc
+
+    pending_account = (
+        User.id == user_id,
+        User.email == normalized_email(email),
+        User.auth_version == auth_version,
+        User.is_active.is_(True),
+        User.email_verified_at.is_(None),
+        User.google_sub.is_(None),
+    )
+    if await db.scalar(select(User.id).where(*pending_account)) is None:
+        raise invalid_token
+
+    # Verify the email and replace any legacy pending password in one write.
+    password_hash = await to_thread(hash_password, payload.password)
+    completed_id = await db.scalar(
+        update(User).where(*pending_account).values(
+            hashed_password=password_hash,
+            email_verified_at=datetime.now(timezone.utc),
+            auth_version=User.auth_version + 1,
+        ).returning(User.id)
+    )
+    if completed_id is None:
+        raise invalid_token
+    await db.commit()
+    return Message(message="Email verified. You can now log in.")
 
 
 @router.post("/login", response_model=Token)
@@ -391,7 +412,7 @@ async def google_callback(
 
     user = await db.scalar(select(User).where(User.google_sub == google_sub))
     if user is None:
-        user = await db.scalar(select(User).where(User.email == email))
+        user = await db.scalar(select(User).where(User.email == email).with_for_update())
         if user is not None:
             if user.email_verified_at is not None:
                 response = RedirectResponse(

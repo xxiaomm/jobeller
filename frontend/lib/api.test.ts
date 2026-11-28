@@ -17,7 +17,7 @@ describe("API errors", () => {
       { status: 422, headers: { "Content-Type": "application/json" } },
     ));
     try {
-      await expect(apiFetch("/api/auth/signup")).rejects.toThrow("Invalid password requirements");
+      await expect(apiFetch("/api/auth/verify-email")).rejects.toThrow("Invalid password requirements");
     } finally {
       fetchMock.mockRestore();
     }

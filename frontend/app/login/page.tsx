@@ -95,7 +95,7 @@ function LoginContent() {
           {error && <p className="text-sm text-red-600">{error}</p>}
           {resendMessage && <p className="text-sm text-green-700">{resendMessage}</p>}
 
-          {error?.startsWith("Email not verified") && email && (
+          {email && (
             <Button type="button" variant="outline" onClick={handleResend}>
               Resend verification email
             </Button>

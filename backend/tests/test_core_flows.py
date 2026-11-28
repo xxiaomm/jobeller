@@ -3,14 +3,24 @@ from __future__ import annotations
 from sync_helpers import complete_snapshot, sync_counts
 
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import update
+
+from app.core.security import hash_password
+from app.db.session import get_db
+from app.main import app
+from app.models.user import User
 
 
 SERVICE_HEADERS = {"Authorization": "Bearer test-scraper-key-that-is-at-least-32-bytes"}
 SNAPSHOT_AT = "2026-09-29T12:00:00Z"
+
+
+def verification_token(email_sender, email: str) -> str:
+    return parse_qs(urlparse(email_sender.verification_urls[email][-1]).query)["token"][0]
 
 
 def job_payload(
@@ -43,15 +53,15 @@ async def create_user(
 ) -> str:
     response = await client.post(
         "/api/auth/signup",
-        json={"email": email, "password": "Password123!", "full_name": "Test User"},
+        json={"email": email, "full_name": "Test User"},
     )
     assert response.status_code == 201
     assert "access_token" not in response.json()
 
-    verification_url = email_sender.verification_urls[email][-1]
-    parsed = urlparse(verification_url)
-    verified = await client.get(f"{parsed.path}?{parsed.query}")
-    assert verified.status_code == 307
+    verified = await client.post("/api/auth/verify-email", json={
+        "token": verification_token(email_sender, email), "password": "Password123!",
+    })
+    assert verified.status_code == 200
 
     login = await client.post(
         "/api/auth/login",
@@ -62,24 +72,46 @@ async def create_user(
 
 
 @pytest.mark.asyncio
-async def test_email_signup_requires_verification_before_login(client: AsyncClient, email_sender) -> None:
+@pytest.mark.parametrize("legacy_pending_password", [False, True])
+async def test_email_signup_requires_verification_before_login(
+    client: AsyncClient, email_sender, legacy_pending_password: bool,
+) -> None:
     signup = await client.post(
         "/api/auth/signup",
-        json={"email": "user@example.com", "password": "Password123!", "full_name": "Test User"},
+        json={"email": "user@example.com", "password": "Attacker123!", "full_name": "Test User"},
     )
     assert signup.status_code == 201
     assert "access_token" not in signup.json()
+    if legacy_pending_password:
+        async for db in app.dependency_overrides[get_db]():
+            await db.execute(update(User).where(User.email == "user@example.com").values(
+                hashed_password=hash_password("Attacker123!"),
+            ))
+            await db.commit()
 
     blocked = await client.post(
         "/api/auth/login",
-        data={"username": "user@example.com", "password": "Password123!"},
+        data={"username": "user@example.com", "password": "Attacker123!"},
     )
-    assert blocked.status_code == 403
+    assert blocked.status_code == (403 if legacy_pending_password else 401)
 
     verification_url = email_sender.verification_urls["user@example.com"][-1]
     parsed = urlparse(verification_url)
-    assert (await client.get(f"{parsed.path}?{parsed.query}")).status_code == 307
-    assert (await client.get(f"{parsed.path}?{parsed.query}")).status_code == 400
+    opened = await client.get(f"{parsed.path}?{parsed.query}")
+    assert opened.status_code == 307
+    target = urlparse(opened.headers["location"])
+    assert target.path == "/auth/verify-email"
+    assert not target.query
+    token = parse_qs(target.fragment)["token"][0]
+    assert (await client.post("/api/auth/login", data={
+        "username": "user@example.com", "password": "Attacker123!",
+    })).status_code == (403 if legacy_pending_password else 401)
+    assert (await client.post("/api/auth/verify-email", json={
+        "token": token, "password": "Password123!",
+    })).status_code == 200
+    assert (await client.post("/api/auth/verify-email", json={
+        "token": token, "password": "Attacker123!",
+    })).status_code == 400
 
     login = await client.post(
         "/api/auth/login",
@@ -105,7 +137,7 @@ async def test_email_signup_requires_verification_before_login(client: AsyncClie
 
     rejected = await client.post(
         "/api/auth/login",
-        data={"username": "user@example.com", "password": "wrong-password"},
+        data={"username": "user@example.com", "password": "Attacker123!"},
     )
     assert rejected.status_code == 401
 
