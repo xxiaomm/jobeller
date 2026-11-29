@@ -8,17 +8,20 @@ export function SiteHeader() {
   const { user, isLoading, logout } = useAuth();
 
   return (
-    <header className="flex items-center justify-between border-b border-neutral-200 px-6 py-4">
+    <header className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-neutral-200 px-6 py-4">
       <Link href="/" className="text-sm font-semibold text-neutral-900">
         Jobell
       </Link>
 
       {!isLoading && (
-        <div className="flex items-center gap-4 text-sm">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
           {user ? (
             <>
               <Link href="/favorites" className="text-neutral-500 hover:text-neutral-900">
                 Favorites
+              </Link>
+              <Link href="/saved-searches" className="text-neutral-500 hover:text-neutral-900">
+                Saved searches
               </Link>
               <Link href="/profile" className="text-neutral-500 hover:text-neutral-900">
                 {user.full_name ?? user.email}

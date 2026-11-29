@@ -6,6 +6,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { JobCard } from "@/components/job-card";
 import { JobFilters } from "@/components/job-filters";
 import { Pagination } from "@/components/pagination";
+import { SaveSearch } from "@/components/save-search";
 import {
   ApiError,
   fetchJobs,
@@ -32,7 +33,8 @@ function HomeContent() {
     () => pageFromSearchParams(new URLSearchParams(urlQuery)),
     [urlQuery],
   );
-  const requestKey = `${page}:${filtersToSearchParams(appliedFilters).toString()}`;
+  const filterQuery = filtersToSearchParams(appliedFilters).toString();
+  const requestKey = `${page}:${filterQuery}`;
   const [result, setResult] = useState<{
     key: string;
     data?: JobList;
@@ -85,11 +87,13 @@ function HomeContent() {
 
       <div className="sticky top-0 z-10 bg-white pb-2">
         <JobFilters
-          key={filtersToSearchParams(appliedFilters).toString()}
+          key={filterQuery}
           initialFilters={appliedFilters}
           onApply={handleApply}
         />
       </div>
+
+      <SaveSearch key={filterQuery} filters={appliedFilters} />
 
       {isLoading && <p className="text-sm text-neutral-500">Loading…</p>}
       {error && <p className="text-sm text-red-600">{error}</p>}

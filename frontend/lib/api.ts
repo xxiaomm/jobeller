@@ -168,3 +168,47 @@ export async function addFavorite(jobId: number, token: string): Promise<Favorit
 export async function removeFavorite(jobId: number, token: string): Promise<void> {
   await apiFetch(`/api/favorites/${jobId}`, { method: "DELETE", token });
 }
+
+export type SavedSearchFilters = Pick<JobFilters, "title" | "company" | "location">;
+
+export type SavedSearch = {
+  id: number;
+  name: string;
+  filters: SavedSearchFilters;
+  is_enabled: boolean;
+};
+
+type SavedSearchInput = Pick<SavedSearch, "name" | "filters">;
+
+export async function fetchSavedSearches(token: string): Promise<SavedSearch[]> {
+  const response = await apiFetch("/api/saved-searches", { token });
+  return response.json();
+}
+
+export async function createSavedSearch(input: SavedSearchInput, token: string): Promise<SavedSearch> {
+  const response = await apiFetch("/api/saved-searches", {
+    method: "POST",
+    token,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  return response.json();
+}
+
+export async function updateSavedSearch(
+  id: number,
+  input: Partial<Pick<SavedSearch, "name" | "filters" | "is_enabled">>,
+  token: string,
+): Promise<SavedSearch> {
+  const response = await apiFetch(`/api/saved-searches/${id}`, {
+    method: "PATCH",
+    token,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  return response.json();
+}
+
+export async function deleteSavedSearch(id: number, token: string): Promise<void> {
+  await apiFetch(`/api/saved-searches/${id}`, { method: "DELETE", token });
+}

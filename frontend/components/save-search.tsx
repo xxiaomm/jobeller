@@ -1,0 +1,77 @@
+"use client";
+
+import Link from "next/link";
+import { useId, useState, type FormEvent } from "react";
+
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { ApiError, createSavedSearch, type JobFilters, type SavedSearchFilters } from "@/lib/api";
+import { useAuth } from "@/lib/auth-context";
+
+export function SaveSearch({ filters }: { filters: JobFilters }) {
+  const { user, token, isLoading } = useAuth();
+  const { title, company, location, ...otherFilters } = filters;
+
+  if (isLoading) return null;
+  if (Object.values(otherFilters).some(Boolean)) {
+    return <p className="text-sm text-neutral-600">To save this search, apply only title, company, and location filters.</p>;
+  }
+  if (![title, company, location].some((value) => value?.trim())) return null;
+  if (!user || !token) {
+    return <Link href="/login" className="self-start text-sm font-medium underline">Log in to save this search</Link>;
+  }
+
+  return <SaveSearchForm key={user.id} filters={{ title, company, location }} token={token} />;
+}
+
+function SaveSearchForm({ filters, token }: { filters: SavedSearchFilters; token: string }) {
+  const id = useId();
+  const [name, setName] = useState(() => Object.values(filters).filter(Boolean).join(" · ").slice(0, 100));
+  const [isOpen, setIsOpen] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [isSaved, setIsSaved] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setIsSaving(true);
+    setError(null);
+    try {
+      await createSavedSearch({ name, filters }, token);
+      setIsSaved(true);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not save this search. Try again.");
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
+  if (isSaved) {
+    return (
+      <p role="status" className="text-sm text-neutral-700">
+        Search saved. <Link href="/saved-searches" className="font-medium underline">Manage saved searches</Link>
+      </p>
+    );
+  }
+  if (!isOpen) {
+    return <Button type="button" variant="outline" className="w-auto self-start" onClick={() => setIsOpen(true)}>Save search</Button>;
+  }
+
+  return (
+    <form onSubmit={save} className="flex max-w-xl flex-col gap-2">
+      <Label htmlFor={id}>Search name</Label>
+      <div className="flex flex-wrap gap-2">
+        <Input id={id} required maxLength={100} value={name} className="min-w-40 flex-1" autoFocus
+          onChange={(event) => setName(event.target.value)} />
+        <Button type="submit" className="w-auto" disabled={isSaving || !name.trim()}>
+          {isSaving ? "Saving…" : "Save"}
+        </Button>
+        <Button type="button" variant="outline" className="w-auto" disabled={isSaving} onClick={() => setIsOpen(false)}>
+          Cancel
+        </Button>
+      </div>
+      {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+    </form>
+  );
+}

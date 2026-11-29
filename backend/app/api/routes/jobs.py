@@ -1,5 +1,4 @@
-from datetime import datetime
-from typing import Optional
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
@@ -9,6 +8,8 @@ from app.api.deps import require_service_auth
 from app.db.session import get_db
 from app.models.job import Job
 from app.schemas.job import JobCreate, JobList, JobRead, JobSyncRequest, JobSyncResult
+from app.schemas.job_filters import JobListQuery
+from app.services.job_matching import job_filter_conditions
 from app.services.job_sync import sync_snapshot
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
@@ -16,48 +17,11 @@ router = APIRouter(prefix="/api/jobs", tags=["jobs"])
 
 @router.get("", response_model=JobList)
 async def list_jobs(
+    query: Annotated[JobListQuery, Query()],
     db: AsyncSession = Depends(get_db),
-    title: Optional[str] = Query(None, description="Fuzzy match on job title"),
-    company: Optional[str] = Query(None, description="Fuzzy match on company name"),
-    level: Optional[str] = None,
-    location: Optional[str] = Query(None, description="Fuzzy match on location"),
-    min_years: Optional[int] = Query(None, description="Job's minimum required years <= this value"),
-    max_years: Optional[int] = Query(None, description="Job's maximum required years >= this value"),
-    education: Optional[str] = None,
-    min_salary: Optional[int] = Query(None, description="Job's max salary >= this value"),
-    visa_type: Optional[str] = None,
-    posted_after: Optional[datetime] = None,
-    posted_before: Optional[datetime] = None,
-    is_active: Optional[bool] = True,
-    page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1, le=100),
 ) -> JobList:
-    filters = []
-    if title:
-        filters.append(Job.title.ilike(f"%{title}%"))
-    if company:
-        filters.append(Job.company.ilike(f"%{company}%"))
-    if level:
-        filters.append(Job.level == level)
-    if location:
-        filters.append(Job.location.ilike(f"%{location}%"))
-    if min_years is not None:
-        filters.append(Job.min_years_experience <= min_years)
-    if max_years is not None:
-        filters.append(Job.max_years_experience >= max_years)
-    if education:
-        filters.append(Job.education == education)
-    if min_salary is not None:
-        filters.append(Job.salary_max >= min_salary)
-    if visa_type:
-        filters.append(Job.visa_type == visa_type)
-    if posted_after:
-        filters.append(Job.posted_at >= posted_after)
-    if posted_before:
-        filters.append(Job.posted_at <= posted_before)
-    if is_active is not None:
-        filters.append(Job.is_active == is_active)
-
+    filters = job_filter_conditions(query)
+    page, page_size = query.page, query.page_size
     count_stmt = select(func.count()).select_from(Job).where(*filters)
     total = (await db.execute(count_stmt)).scalar_one()
 

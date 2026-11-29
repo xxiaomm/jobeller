@@ -6,7 +6,7 @@ email as soon as a new job matches.
 
 > Current repo status: the core job-board MVP is implemented. Users can sign up or
 > log in, filter and paginate jobs with shareable URL state, open job details, and
-> save favorites. A Greenhouse scraper syncs eight configured companies on demand or
+> save favorites and searches. A Greenhouse scraper syncs eight configured companies on demand or
 > hourly. Email alerts and non-API scraping are not implemented yet. See "Current
 > status" below.
 
@@ -90,7 +90,8 @@ email as soon as a new job matches.
 | Revocable sessions with short access tokens and rotating HttpOnly refresh cookies | ✅ Done |
 | Core regression tests — login, filters, favorites, sync, and URL state | ✅ Done |
 | `scraper/` — Playwright/Scrapy engine for non-API career sites | ⏳ Not started |
-| Saved searches, Redis notification worker, and email delivery | ⏳ Not started |
+| Saved searches and subscription management | ✅ Done |
+| Notification worker and email delivery | ⏳ Not started |
 
 ## Running locally
 
@@ -179,7 +180,7 @@ email as soon as a new job matches.
 
 4. **Run database migrations.** This connects to the Postgres container from step 1
    and applies every migration under `backend/migrations/versions/` in order —
-   currently eleven migrations, which create the jobs, users, favorites, and auth
+   currently twelve migrations, which create the jobs, users, favorites, saved searches, and auth
    session tables,
    add salary and visa fields, add email verification/session versioning, and add
    stable source scopes and snapshot state for reliable job synchronization.
@@ -505,6 +506,12 @@ refresh/logout ordering, predecessor rejection after grace, and migration round 
   repeated clicks for a pending job and restores its previous state with a retry
   message if the request fails. Real PostgreSQL tests cover overlapping saves,
   repeated removals, and user isolation.
+- `GET /api/saved-searches` / `POST /api/saved-searches` — list or create the current
+  user's searches. Save applied title, company, and location filters from the job
+  board. At least one is required. An identical set of saved filters returns `409`.
+- `PATCH /api/saved-searches/{id}` / `DELETE /api/saved-searches/{id}` — rename,
+  replace the filters, pause or resume with `is_enabled`, or delete the search.
+  Opening a saved search uses the same active-job filters as the job board.
 
 ## Data model: `Job`
 

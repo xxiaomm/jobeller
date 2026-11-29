@@ -1,0 +1,33 @@
+from sqlalchemy.sql.elements import ColumnElement
+
+from app.models.job import Job
+from app.schemas.job_filters import JobFilters
+
+
+def job_filter_conditions(filters: JobFilters) -> list[ColumnElement[bool]]:
+    conditions = []
+    if filters.title:
+        conditions.append(Job.title.icontains(filters.title, autoescape=True))
+    if filters.company:
+        conditions.append(Job.company.icontains(filters.company, autoescape=True))
+    if filters.location:
+        conditions.append(Job.location.icontains(filters.location, autoescape=True))
+    if filters.level:
+        conditions.append(Job.level == filters.level)
+    if filters.education:
+        conditions.append(Job.education == filters.education)
+    if filters.visa_type:
+        conditions.append(Job.visa_type == filters.visa_type)
+    if filters.min_years is not None:
+        conditions.append(Job.min_years_experience <= filters.min_years)
+    if filters.max_years is not None:
+        conditions.append(Job.max_years_experience >= filters.max_years)
+    if filters.min_salary is not None:
+        conditions.append(Job.salary_max >= filters.min_salary)
+    if filters.posted_after:
+        conditions.append(Job.posted_at >= filters.posted_after)
+    if filters.posted_before:
+        conditions.append(Job.posted_at <= filters.posted_before)
+    if filters.is_active is not None:
+        conditions.append(Job.is_active == filters.is_active)
+    return conditions
