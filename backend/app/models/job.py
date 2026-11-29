@@ -27,7 +27,7 @@ class Job(Base):
     company: Mapped[str] = mapped_column(String(255), index=True)
     title: Mapped[str] = mapped_column(String(255), index=True)
     level: Mapped[Optional[str]] = mapped_column(String(50), nullable=True, index=True)
-    location: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
+    location: Mapped[Optional[str]] = mapped_column(String(2048), nullable=True)
 
     min_years_experience: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     max_years_experience: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)

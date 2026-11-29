@@ -69,7 +69,7 @@ async def test_postgres_valid_maximum_values_and_naive_posting_date_persist(pg_c
         "url": prefix + "a" * (1024 - len(prefix)),
         "salary_min": 0, "salary_max": 2_147_483_647,
         "min_years_experience": 0, "max_years_experience": 2_147_483_647,
-        "level": "l" * 50, "location": "l" * 255, "education": "e" * 50,
+        "level": "l" * 50, "location": "l" * 2048, "education": "e" * 50,
         "employment_type": "e" * 50, "visa_type": "v" * 50,
         "posted_at": "2026-10-31T12:00:00",
     }

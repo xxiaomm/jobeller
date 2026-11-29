@@ -4,6 +4,7 @@ from unittest.mock import Mock, patch
 import httpx
 
 from app import main
+from app.companies import BOARDS, Board
 from app.sources import greenhouse
 
 
@@ -12,6 +13,7 @@ VALID_JOB = {"id": 123, "title": "Engineer", "absolute_url": "https://example.co
 
 class SnapshotSafetyTests(unittest.TestCase):
     def assert_failure_only(self, post):
+        post.assert_called_once()
         for call in post.call_args_list:
             self.assertIs(call.kwargs["json"]["snapshot_complete"], False)
             self.assertEqual(call.kwargs["json"]["jobs"], [])
@@ -19,15 +21,15 @@ class SnapshotSafetyTests(unittest.TestCase):
     def response(self, data, status=200):
         return httpx.Response(status, json=data, request=httpx.Request("GET", "https://example.com"))
 
-    def test_default_empty_snapshot_does_not_call_backend(self):
-        with patch.object(main, "fetch_board_jobs", return_value=greenhouse.FetchedJobs([], 200, "a" * 64)), patch.object(main.httpx, "post") as post:
+    def test_default_empty_snapshot_reports_only_failure(self):
+        with patch.object(greenhouse, "fetch_board_jobs", return_value=greenhouse.FetchedJobs([], 200, "a" * 64)), patch.object(main.httpx, "post") as post:
             with self.assertRaisesRegex(ValueError, "Empty snapshot blocked"):
                 main.run("board", "Company")
             self.assert_failure_only(post)
 
     def test_confirmed_empty_snapshot_is_forwarded_with_scope_and_credentials(self):
         result = {"status": "applied", "created": 0, "updated": 0, "deactivated": 3}
-        with patch.object(main, "fetch_board_jobs", return_value=greenhouse.FetchedJobs([], 200, "a" * 64)), patch.object(
+        with patch.object(greenhouse, "fetch_board_jobs", return_value=greenhouse.FetchedJobs([], 200, "a" * 64)), patch.object(
             main.httpx, "post", return_value=self.response(result)
         ) as post:
             self.assertEqual(main.run("board", "Company", allow_empty_snapshot=True)["deactivated"], 3)
@@ -123,7 +125,24 @@ class SnapshotSafetyTests(unittest.TestCase):
             main, "run_companies", return_value=Mock(companies_failed=0)
         ) as run:
             main.main()
-            run.assert_called_once_with([("board", "Company")], allow_empty_snapshot=True)
+            run.assert_called_once_with([Board("greenhouse", "board", "Company")], allow_empty_snapshot=True)
+
+    def test_source_option_selects_lever_for_single_board(self):
+        with patch.object(main.sys, "argv", ["scraper", "--source", "lever", "zoox", "Zoox"]), patch.object(
+            main, "run_companies", return_value=Mock(companies_failed=0)
+        ) as run:
+            main.main()
+            run.assert_called_once_with([Board("lever", "zoox", "Zoox")], allow_empty_snapshot=False)
+
+    def test_bulk_runs_enabled_boards_from_both_sources(self):
+        self.assertEqual(sum(board.enabled and board.source == "greenhouse" for board in BOARDS), 15)
+        self.assertEqual(sum(board.enabled and board.source == "lever" for board in BOARDS), 5)
+        self.assertEqual(len({(board.source, board.token) for board in BOARDS}), len(BOARDS))
+        with patch.object(main, "BOARDS", BOARDS + (Board("lever", "disabled", "Disabled", enabled=False),)), patch.object(
+            main, "run_companies"
+        ) as run:
+            main.run_all()
+            run.assert_called_once_with(list(BOARDS))
 
     def test_failed_single_company_command_exits_nonzero(self):
         with patch.object(main.sys, "argv", ["scraper", "board", "Company"]), patch.object(
@@ -134,10 +153,10 @@ class SnapshotSafetyTests(unittest.TestCase):
             self.assertEqual(error.exception.code, 1)
 
     def test_empty_snapshot_failure_is_recorded_in_stats(self):
-        with patch.object(main, "fetch_board_jobs", return_value=greenhouse.FetchedJobs([], 200, "a" * 64)), patch.object(main, "save_run_stats", return_value="stats.json"), patch.object(
+        with patch.object(greenhouse, "fetch_board_jobs", return_value=greenhouse.FetchedJobs([], 200, "a" * 64)), patch.object(main, "save_run_stats", return_value="stats.json"), patch.object(
             main.httpx, "post"
         ) as post:
-            stats = main.run_companies([("board", "Company")])
+            stats = main.run_companies([Board("greenhouse", "board", "Company")])
             self.assertEqual(stats.companies_failed, 1)
             self.assertFalse(stats.companies[0].success)
             self.assertIn("Empty snapshot blocked", stats.companies[0].error)
@@ -145,7 +164,7 @@ class SnapshotSafetyTests(unittest.TestCase):
 
     def test_batch_cannot_enable_empty_override(self):
         with self.assertRaises(ValueError):
-            main.run_companies([("a", "A"), ("b", "B")], allow_empty_snapshot=True)
+            main.run_companies([Board("greenhouse", "a", "A"), Board("lever", "b", "B")], allow_empty_snapshot=True)
 
 
 if __name__ == "__main__":

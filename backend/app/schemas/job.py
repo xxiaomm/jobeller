@@ -49,7 +49,7 @@ class JobCreate(JobBase):
     company: str = Field(min_length=1, max_length=255)
     title: str = Field(min_length=1, max_length=255)
     level: Optional[str] = Field(default=None, max_length=50)
-    location: Optional[str] = Field(default=None, max_length=255)
+    location: Optional[str] = Field(default=None, max_length=2048)
     education: Optional[str] = Field(default=None, max_length=50)
     employment_type: Optional[str] = Field(default=None, max_length=50)
     visa_type: Optional[str] = Field(default=None, max_length=50)

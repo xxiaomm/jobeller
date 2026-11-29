@@ -6,8 +6,8 @@ email as soon as a new job matches.
 
 > Current repo status: the core job-board MVP is implemented. Users can sign up or
 > log in, filter and paginate jobs with shareable URL state, open job details, and
-> save favorites and searches. A Greenhouse scraper syncs eight configured companies
-> on demand or hourly. Saved searches can email users when new jobs match.
+> save favorites and searches. The scraper syncs 20 configured companies across
+> Greenhouse and Lever on demand or hourly. Saved searches email users when new jobs match.
 
 ## Tech stack
 
@@ -77,7 +77,7 @@ email as soon as a new job matches.
 | `frontend/` — Next.js auth pages (signup/login/Google OAuth callback) | ✅ Done |
 | `frontend/` — job list, URL-synced filters, pagination, and job details | ✅ Done |
 | `frontend/` + `backend/` — user profile and job favorites | ✅ Done |
-| `scraper/` — Greenhouse job board fetcher (8 companies configured) | ✅ Done |
+| `scraper/` — Greenhouse and Lever public job boards (15 Greenhouse, 5 Lever) | ✅ Done |
 | `scraper/` — hourly scheduled fetching for all configured companies | ✅ Done |
 | `scraper/` — persistent run statistics (counts, duration, failures) | ✅ Done |
 | `backend/` — mark missing jobs inactive after a complete company sync | ✅ Done |
@@ -177,7 +177,7 @@ email as soon as a new job matches.
 
 4. **Run database migrations.** This connects to the Postgres container from step 1
    and applies every migration under `backend/migrations/versions/` in order —
-   currently thirteen migrations, which create jobs, users, favorites, saved searches,
+   currently fourteen migrations, which create jobs, users, favorites, saved searches,
    job alerts, and auth sessions,
    add salary and visa fields, add email verification/session versioning, and add
    stable source scopes and snapshot state for reliable job synchronization.
@@ -274,9 +274,10 @@ docker compose down -v
 ## Running the scraper
 
 `scraper/` fetches real job postings and pushes them into the backend via
-`POST /api/jobs/sync`. The first source is Greenhouse's public job board JSON API
-(`boards-api.greenhouse.io`), which many companies use for their careers site — Airbnb
-included — so no browser automation is needed for these.
+`POST /api/jobs/sync`. Greenhouse and Lever both provide public JSON APIs.
+For an existing deployment, apply migration `0014` and update the backend before
+starting the new scraper. The migration preserves long location strings and the
+updated backend suppresses new-board alerts during the first accepted sync.
 
 1. **Make sure the backend is running** (see "Running locally" above) — the scraper
    talks to it over HTTP, it does not touch Postgres directly.
@@ -288,15 +289,15 @@ included — so no browser automation is needed for these.
    uv sync
    ```
 
-3. **Run a fetch**, passing the company's Greenhouse board token (the slug in
-   `https://boards.greenhouse.io/<board_token>`) and a display name:
+3. **Run a fetch** with the board's URL slug and company name. Single-board
+   commands default to Greenhouse. Pass `--source lever` for a Lever board.
 
    ```bash
    uv run python -m app.main airbnb Airbnb
+   uv run python -m app.main --source lever zoox Zoox
    ```
 
-   Or sync every company in `app/companies.py` (a list of `(board_token, company_name)`
-   pairs already verified to have a public Greenhouse board) in one run:
+   Sync all enabled boards in `app/companies.py` in one run:
 
    ```bash
    uv run python -m app.main --all
@@ -304,8 +305,8 @@ included — so no browser automation is needed for these.
 
    This prints how many jobs were created, updated, and deactivated. Re-running it is
    safe — jobs are upserted by `(source, source_scope, external_id)`, so nothing gets
-   duplicated; jobs missing from a complete board snapshot are marked inactive. For
-   Greenhouse, `source_scope` is the stable board token passed on the command line.
+   duplicated; jobs missing from a complete board snapshot are marked inactive.
+   Both platforms use the stable board slug as `source_scope`.
 
    `updated` counts only existing jobs whose content changed or which were
    reactivated. An unchanged job only refreshes `last_seen_at`, preserving its
@@ -325,9 +326,11 @@ included — so no browser automation is needed for these.
    manual flag described below and are never automatically confirmed.
 
    Each fetch submits a fresh UUID `fetch_id`, `snapshot_complete`, `raw_count`,
-   `http_status`, and SHA-256 `response_hash` of the actual upstream response bytes.
-   Raw count must equal the submitted job count; an upstream `meta.total`, when
-   present, must also match the received array length. Failed fetches report incomplete
+   `http_status`, and SHA-256 `response_hash` of the upstream response. Greenhouse
+   hashes the response bytes and validates `meta.total` when supplied. Lever hashes
+   length-prefixed page bodies in order and includes the final empty page. A request
+   failure, malformed page, or duplicate posting ID rejects the entire Lever fetch.
+   The raw count must equal the submitted job count. Failed fetches report incomplete
    evidence (HTTP status `0` / null hash when no response was received), record a
    rejection, and reset pending confirmation. If failure reporting itself cannot
    reach the backend, it cannot immediately reset server state; the expiry still
@@ -362,7 +365,7 @@ included — so no browser automation is needed for these.
    for that single company explicitly:
 
    ```bash
-   uv run python -m app.main <greenhouse_board_token> "Company name" --allow-empty-snapshot
+   uv run python -m app.main --source <greenhouse_or_lever> <board_token> "Company name" --allow-empty-snapshot
    ```
 
    This can deactivate all jobs in that board's source scope. The flag is rejected
@@ -373,7 +376,7 @@ included — so no browser automation is needed for these.
    development service key. Set `JOBELLER_API_URL` to point it elsewhere and
    `JOBELLER_API_KEY` to the backend's `SCRAPER_API_KEY` value.
 
-4. **Run the hourly scheduler** to fetch every company configured in
+4. **Run the hourly scheduler** to fetch every enabled company configured in
    `scraper/app/companies.py`. It runs one fetch immediately on startup and then
    repeats every hour. Keep this process running in a supervisor, container, or
    terminal; press `Ctrl+C` to stop it:
@@ -400,6 +403,8 @@ included — so no browser automation is needed for these.
    > Greenhouse doesn't expose structured `level`/`education`/`employment_type`/years-
    > of-experience fields — only a title and a freeform description — so those columns
    > are left `null` for Greenhouse-sourced jobs for now.
+   > Lever supplies employment type via `categories.commitment` and a posting date
+   > via `createdAt` when available.
 
 ## Running job alerts
 
@@ -413,9 +418,10 @@ cd backend
 uv run python -m app.commands.job_alerts
 ```
 
-An applied scraper snapshot queues one email per verified active user and newly
-inserted job, even when several searches match. Snapshot replays, updates, reopened
-jobs, and existing database jobs do not enqueue again. The worker checks job
+The first accepted snapshot for each source and board establishes a baseline
+without sending alerts. Later applied snapshots queue one email per verified
+active user and newly inserted job, even when several searches match. Snapshot
+replays, updates, and reopened jobs do not enqueue again. The worker checks job
 availability and the originally matching searches before each send. Delivery
 errors retry after 1 minute initially, then double up to an hour. The
 worker records a terminal failure after `JOB_ALERT_MAX_ATTEMPTS` attempts, eight
@@ -445,7 +451,7 @@ The alert thresholds are in `.env.example`. Keep `/health` as the API liveness p
 - `GET /api/jobs/{id}` — job detail
 - `POST /api/jobs` — create a job (for admin tooling); requires the service Bearer key
   Job writes require nonblank source/scope/external ID/company/title and enforce
-  database string limits (title/company/location/scope/ID: 255; source and
+  database string limits (title/company/scope/ID: 255; location: 2048; source and
   level/education/employment type/visa type: 50; URL: 1024). Salaries and experience
   are nonnegative JSON integers within PostgreSQL's signed 32-bit range; when both
   endpoints exist, the minimum cannot exceed the maximum. One-sided ranges and zero

@@ -1,25 +1,28 @@
 import argparse
 import sys
 import time
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from uuid import uuid4
 
 import httpx
 
-from app.companies import GREENHOUSE_COMPANIES
+from app.companies import BOARDS, Board
 from app.config import API_KEY, API_URL
-from app.sources.greenhouse import fetch_board_jobs, to_job_payload
+from app.sources import greenhouse, lever
 from app.stats import CompanyScrapeStats, ScrapeRunStats, print_recent_stats, save_run_stats
 
 SCHEDULE_INTERVAL_SECONDS = 60 * 60
+SOURCES = {"greenhouse": greenhouse, "lever": lever}
 
 
 def run(
-    board_token: str, company_name: str, *, allow_empty_snapshot: bool = False
+    board_token: str, company_name: str, *, source: str = "greenhouse", allow_empty_snapshot: bool = False,
 ) -> dict[str, int]:
+    adapter = SOURCES[source]
     snapshot_at = datetime.now(timezone.utc).isoformat()
     payload = {
-        "source": "greenhouse", "source_scope": board_token, "company": company_name,
+        "source": source, "source_scope": board_token, "company": company_name,
         "snapshot_at": snapshot_at, "fetch_id": str(uuid4()),
         "jobs": [], "snapshot_complete": False, "raw_count": 0,
         "http_status": 0, "response_hash": None,
@@ -27,10 +30,10 @@ def run(
     }
     raw_jobs = None
     try:
-        raw_jobs = fetch_board_jobs(board_token)
+        raw_jobs = adapter.fetch_board_jobs(board_token)
         payload.update(raw_count=raw_jobs.raw_count, http_status=raw_jobs.http_status,
                        response_hash=raw_jobs.response_hash)
-        jobs = [to_job_payload(raw_job, company_name, board_token) for raw_job in raw_jobs]
+        jobs = [adapter.to_job_payload(raw_job, company_name, board_token) for raw_job in raw_jobs]
         if not jobs and not allow_empty_snapshot:
             raise ValueError(
                 "Empty snapshot blocked; existing jobs are unchanged. "
@@ -68,7 +71,7 @@ def run(
         )
 
     print(
-        f"{company_name}: fetched {len(jobs)} jobs from Greenhouse "
+        f"{company_name}: fetched {len(jobs)} jobs from {source} "
         f"({result['created']} created, {result['updated']} updated, "
         f"{result.get('deactivated', 0)} deactivated)"
     )
@@ -81,21 +84,23 @@ def run(
 
 
 def run_companies(
-    companies: list[tuple[str, str]], *, allow_empty_snapshot: bool = False
+    boards: Sequence[Board], *, allow_empty_snapshot: bool = False,
 ) -> ScrapeRunStats:
-    if allow_empty_snapshot and len(companies) != 1:
+    if allow_empty_snapshot and len(boards) != 1:
         raise ValueError("Empty snapshots can only be allowed for a single company")
     started_at = datetime.now(timezone.utc)
     run_started = time.perf_counter()
     company_results: list[CompanyScrapeStats] = []
 
-    for board_token, company_name in companies:
+    for board in boards:
         company_started = time.perf_counter()
         try:
-            counts = run(board_token, company_name, allow_empty_snapshot=allow_empty_snapshot)
+            counts = run(board.token, board.company, source=board.source, allow_empty_snapshot=allow_empty_snapshot)
             company_results.append(
                 CompanyScrapeStats(
-                    company=company_name,
+                    company=board.company,
+                    source=board.source,
+                    source_scope=board.token,
                     success=True,
                     duration_seconds=round(time.perf_counter() - company_started, 2),
                     **counts,
@@ -104,13 +109,15 @@ def run_companies(
         except Exception as exc:
             company_results.append(
                 CompanyScrapeStats(
-                    company=company_name,
+                    company=board.company,
+                    source=board.source,
+                    source_scope=board.token,
                     success=False,
                     duration_seconds=round(time.perf_counter() - company_started, 2),
                     error=str(exc),
                 )
             )
-            print(f"{company_name}: scrape failed: {exc}", file=sys.stderr)
+            print(f"{board.company} ({board.source}): scrape failed: {exc}", file=sys.stderr)
 
     finished_at = datetime.now(timezone.utc)
     stats = ScrapeRunStats(
@@ -138,7 +145,7 @@ def run_companies(
 
 
 def run_all() -> ScrapeRunStats:
-    return run_companies(GREENHOUSE_COMPANIES)
+    return run_companies([board for board in BOARDS if board.enabled])
 
 
 def run_on_schedule() -> None:
@@ -156,21 +163,22 @@ def run_on_schedule() -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Sync complete Greenhouse board snapshots")
+    parser = argparse.ArgumentParser(description="Sync complete public job board snapshots")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--schedule", action="store_true")
     modes.add_argument("--all", action="store_true")
     modes.add_argument("--stats", action="store_true")
     parser.add_argument("board_token", nargs="?")
     parser.add_argument("company_name", nargs="?")
+    parser.add_argument("--source", choices=SOURCES, help="Job board source for a single board (default: greenhouse)")
     parser.add_argument(
         "--allow-empty-snapshot", action="store_true",
         help="Allow zero jobs to deactivate this board's jobs; single-company runs only",
     )
     args = parser.parse_args()
     bulk_mode = args.schedule or args.all or args.stats
-    if bulk_mode and (args.board_token or args.company_name or args.allow_empty_snapshot):
-        parser.error("bulk/stats modes cannot take company arguments or --allow-empty-snapshot")
+    if bulk_mode and (args.board_token or args.company_name or args.source or args.allow_empty_snapshot):
+        parser.error("bulk/stats modes cannot take company arguments, --source, or --allow-empty-snapshot")
     if not bulk_mode and (not args.board_token or not args.company_name):
         parser.error("provide both board_token and company_name")
 
@@ -190,7 +198,8 @@ def main() -> None:
         return
 
     stats = run_companies(
-        [(args.board_token, args.company_name)], allow_empty_snapshot=args.allow_empty_snapshot,
+        [Board(args.source or "greenhouse", args.board_token, args.company_name)],
+        allow_empty_snapshot=args.allow_empty_snapshot,
     )
     if stats.companies_failed:
         raise SystemExit(1)

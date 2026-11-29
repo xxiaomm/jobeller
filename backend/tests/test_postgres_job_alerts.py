@@ -6,6 +6,7 @@ from json import dumps
 import pytest
 from sqlalchemy import func, select
 
+from app.models.job import Job
 from app.models.job_alert import JobAlert
 from app.models.saved_search import SavedSearch
 from app.models.user import User
@@ -31,13 +32,30 @@ async def test_concurrent_sync_and_workers_send_one_job_alert(pg_db, configure_a
                 filters_key=sha256(dumps(filters, sort_keys=True).encode()).hexdigest(),
             ))
 
-    payload = JobSyncRequest.model_validate(snapshot(job_payload("new", title="Backend Engineer")))
+    existing = job_payload("existing", source="lever", title="Backend Engineer")
+    second_page = job_payload("second-page", source="lever", title="Backend Engineer")
+    new = job_payload("new", source="lever", title="Backend Engineer")
+    baseline = JobSyncRequest.model_validate({**snapshot(existing, second_page), "source": "lever"})
+    failed_page = JobSyncRequest.model_validate({
+        **snapshot(minutes=1), "source": "lever", "snapshot_complete": False,
+        "http_status": 503, "raw_count": 1, "scrape_error": "Lever page skip=1 failed",
+    })
+    payload = JobSyncRequest.model_validate({**snapshot(existing, second_page, new, minutes=2), "source": "lever"})
 
-    async def sync():
+    async def sync(request):
         async with factory() as db:
-            return await sync_snapshot(payload, db)
+            return await sync_snapshot(request, db)
 
-    results = await asyncio.gather(sync(), sync())
+    first_runs = await asyncio.gather(sync(baseline), sync(baseline))
+    assert all(result.created == 2 for result in first_runs)
+    failed = await sync(failed_page)
+    assert failed.status == "rejected" and failed.deactivated == 0
+    async with factory() as db:
+        assert await db.scalar(select(func.count()).select_from(JobAlert)) == 0
+        active_ids = set(await db.scalars(select(Job.external_id).where(Job.is_active.is_(True))))
+        assert active_ids == {"existing", "second-page"}
+
+    results = await asyncio.gather(sync(payload), sync(payload))
     assert results[0] == results[1]
     assert results[0].created == 1
 

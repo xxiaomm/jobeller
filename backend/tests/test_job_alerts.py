@@ -46,7 +46,6 @@ async def test_alerts_only_for_new_applied_matches_and_deduplicate_overlapping_s
     client, email_sender, configure_alert_mail,
 ):
     old = job_payload("old", title="Backend Engineer")
-    assert (await submit(client, snapshot(old)))["created"] == 1
     token = await create_user(client, email_sender)
     await save_search(client, token, "Backend", title="backend")
     await save_search(client, token, "Remote", title="engineer", location="remote")
@@ -54,20 +53,26 @@ async def test_alerts_only_for_new_applied_matches_and_deduplicate_overlapping_s
     await save_search(client, other, "Completely different", title="Designer")
 
     new = job_payload("new", title="Backend Engineer")
+    rejected_first = {**snapshot(old, minutes=-1), "snapshot_complete": False, "scrape_error": "upstream timeout"}
+    assert (await submit(client, rejected_first))["status"] == "rejected"
+    assert (await submit(client, snapshot(old)))["created"] == 1
     quarantine = snapshot(new, minutes=1)
     assert (await submit(client, quarantine))["status"] == "quarantined"
     incomplete = {**snapshot(old, new, minutes=2), "snapshot_complete": False, "scrape_error": "upstream timeout"}
     assert (await submit(client, incomplete))["status"] == "rejected"
+    items = (await client.get("/api/jobs")).json()["items"]
+    assert [item["external_id"] for item in items] == ["old"]
     async for db in app.dependency_overrides[get_db]():
         assert await db.scalar(select(func.count()).select_from(JobAlert)) == 0
 
     accepted = snapshot(old, new, minutes=3)
     assert (await submit(client, accepted))["created"] == 1
     assert (await submit(client, accepted))["created"] == 1
+    assert (await submit(client, snapshot(old, new, minutes=4)))["created"] == 0
     updated = {**old, "title": "Senior Backend Engineer"}
-    assert (await submit(client, snapshot(updated, new, minutes=4)))["updated"] == 1
-    assert (await submit(client, snapshot(new, minutes=5)))["deactivated"] == 1
-    assert (await submit(client, snapshot(updated, new, minutes=6)))["created"] == 0
+    assert (await submit(client, snapshot(updated, new, minutes=5)))["updated"] == 1
+    assert (await submit(client, snapshot(new, minutes=6)))["deactivated"] == 1
+    assert (await submit(client, snapshot(updated, new, minutes=7)))["created"] == 0
 
     emails: list[EmailMessage] = []
 
@@ -94,6 +99,7 @@ async def test_retry_has_stable_message_id_then_terminal_failure_and_monitoring(
     monkeypatch.setattr(settings, "job_alert_max_attempts", 2)
     token = await create_user(client, email_sender)
     await save_search(client, token, "Backend", title="backend")
+    await submit(client, {**snapshot(minutes=-1), "allow_empty_snapshot": True})
     await submit(client, snapshot(job_payload("new", title="Backend Engineer")))
     calls = []
 
@@ -134,6 +140,7 @@ async def test_unsubscribe_get_is_safe_and_post_pauses_only_matching_searches(
     backend = await save_search(client, token, "Backend", title="Backend")
     remote = await save_search(client, token, "Remote", location="Remote")
     design = await save_search(client, token, "Design", title="Designer")
+    await submit(client, {**snapshot(minutes=-1), "allow_empty_snapshot": True})
     await submit(client, snapshot(job_payload("sent", title="Backend Engineer")))
     await submit(client, snapshot(job_payload("sent", title="Backend Engineer"),
                                   job_payload("queued", title="Backend Engineer"), minutes=1))
@@ -178,6 +185,7 @@ async def test_unsubscribe_get_is_safe_and_post_pauses_only_matching_searches(
 async def test_monitoring_reports_quarantine_staleness_and_queue_delay(client, email_sender):
     token = await create_user(client, email_sender)
     await save_search(client, token, "Acme", company="Acme")
+    await submit(client, {**snapshot(minutes=-201), "allow_empty_snapshot": True})
     accepted = snapshot(job_payload("one"), job_payload("two"), minutes=-200)
     await submit(client, accepted)
     assert (await submit(client, snapshot(job_payload("unexpected"), minutes=-100)))["status"] == "quarantined"

@@ -13,6 +13,8 @@ DEFAULT_STATS_FILE = Path(__file__).resolve().parents[1] / "data" / "scrape_hist
 @dataclass
 class CompanyScrapeStats:
     company: str
+    source: str
+    source_scope: str
     success: bool
     duration_seconds: float
     fetched: int = 0

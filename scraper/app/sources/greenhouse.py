@@ -8,25 +8,11 @@ from typing import Any
 
 import httpx
 
+from app.sources.snapshot import FetchedJobs, InvalidSnapshot
+
 BOARD_JOBS_URL = "https://boards-api.greenhouse.io/v1/boards/{board_token}/jobs"
 
 _BLOCK_TAGS = {"p", "div", "li", "br", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol"}
-
-
-class FetchedJobs(list):
-    def __init__(self, jobs, http_status: int, response_hash: str):
-        super().__init__(jobs)
-        self.http_status = http_status
-        self.response_hash = response_hash
-        self.raw_count = len(jobs)
-
-
-class InvalidSnapshot(ValueError):
-    def __init__(self, message, http_status, response_hash, raw_count):
-        super().__init__(message)
-        self.http_status = http_status
-        self.response_hash = response_hash
-        self.raw_count = raw_count
 
 
 class _TextExtractor(HTMLParser):

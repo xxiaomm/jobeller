@@ -31,7 +31,7 @@ def normalize_database_datetime(value: datetime) -> datetime:
     return value
 
 
-async def apply_jobs(payload: JobSyncRequest, db: AsyncSession) -> JobSyncResult:
+async def apply_jobs(payload: JobSyncRequest, state: JobSyncState, db: AsyncSession) -> JobSyncResult:
     external_ids = [job.external_id for job in payload.jobs]
     if external_ids:
         existing_jobs_stmt = select(Job).where(
@@ -93,7 +93,9 @@ async def apply_jobs(payload: JobSyncRequest, db: AsyncSession) -> JobSyncResult
             index_elements=[Job.source, Job.source_scope, Job.external_id],
             set_=update_fields,
         )
-        if new_external_ids:
+        # Only an accepted snapshot establishes the baseline. Rejected or
+        # quarantined attempts may already have created a state row.
+        if new_external_ids and state.latest_snapshot_at is not None:
             written = await db.execute(stmt.returning(Job.id, Job.external_id))
             await enqueue_job_alerts(db, [job_id for job_id, external_id in written if external_id in new_external_ids])
         else:
@@ -237,7 +239,7 @@ async def sync_snapshot(payload: JobSyncRequest, db: AsyncSession) -> JobSyncRes
             await supersede_candidate(state, db)
 
         if not suspicious or confirmed:
-            result = await apply_jobs(payload, db)
+            result = await apply_jobs(payload, state, db)
             result.snapshot_id = snapshot_id
             state.baseline_count = len(incoming_ids)
             state.latest_snapshot_at = payload.snapshot_at
@@ -270,7 +272,7 @@ async def approve_snapshot(snapshot_id: str, reason: str, db: AsyncSession) -> J
         if latest is not None and normalize_database_datetime(latest) > normalize_database_datetime(snapshot.snapshot_at):
             raise ValueError("Snapshot has been superseded by newer data")
     payload = JobSyncRequest.model_validate(snapshot.payload)
-    result = await apply_jobs(payload, db)
+    result = await apply_jobs(payload, state, db)
     result.snapshot_id = snapshot.id
     snapshot.status = "applied"
     snapshot.result = result.model_dump()

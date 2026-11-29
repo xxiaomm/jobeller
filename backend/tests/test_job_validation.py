@@ -14,7 +14,7 @@ INVALID_JOBS = [
     {"title": ""}, {"title": "  \t "}, {"title": "x" * 256},
     {"source": "s" * 51}, {"source_scope": "s" * 256}, {"external_id": "e" * 256},
     {"company": "c" * 256}, {"company": " "},
-    {"level": "l" * 51}, {"location": "l" * 256},
+    {"level": "l" * 51}, {"location": "l" * 2049},
     {"education": "e" * 51}, {"employment_type": "e" * 51}, {"visa_type": "v" * 51},
     {"salary_min": -1}, {"salary_max": -1},
     {"min_years_experience": -1}, {"max_years_experience": -1},
@@ -78,7 +78,7 @@ async def test_valid_boundaries_normalize_and_persist_as_plain_values(client):
     payload = {
         **job_payload("max"), "title": "中" * 255, "company": "c" * 255,
         "source": "s" * 50, "source_scope": "s" * 255, "external_id": "e" * 255,
-        "level": "l" * 50, "location": "l" * 255,
+        "level": "l" * 50, "location": "l" * 2048,
         "education": "e" * 50, "employment_type": "e" * 50, "visa_type": "v" * 50,
         "url": prefix + "a" * (1024 - len(prefix)),
         "salary_min": 0, "salary_max": 2_147_483_647,
