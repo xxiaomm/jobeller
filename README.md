@@ -6,9 +6,8 @@ email as soon as a new job matches.
 
 > Current repo status: the core job-board MVP is implemented. Users can sign up or
 > log in, filter and paginate jobs with shareable URL state, open job details, and
-> save favorites and searches. A Greenhouse scraper syncs eight configured companies on demand or
-> hourly. Email alerts and non-API scraping are not implemented yet. See "Current
-> status" below.
+> save favorites and searches. A Greenhouse scraper syncs eight configured companies
+> on demand or hourly. Saved searches can email users when new jobs match.
 
 ## Tech stack
 
@@ -45,12 +44,10 @@ email as soon as a new job matches.
   API); Playwright is reserved for sites that genuinely need interaction, have no
   usable API, or have strong anti-bot protection.
 
-### Data relay / queue — Redis
-*(used for authentication rate limits; notification queue logic is not wired up yet)*
+### Authentication rate limits — Redis
 
-- The standard choice for caching, message queues and rate limiting. Newly scraped
-  jobs get pushed onto a Redis queue and consumed by a notification service that
-  triggers emails — this is the core of near-instant notifications.
+- Redis tracks authentication rate limits. The job alert queue is in PostgreSQL so
+  matching alerts and accepted job changes commit together.
 
 ### Primary database — PostgreSQL
 
@@ -91,7 +88,7 @@ email as soon as a new job matches.
 | Core regression tests — login, filters, favorites, sync, and URL state | ✅ Done |
 | `scraper/` — Playwright/Scrapy engine for non-API career sites | ⏳ Not started |
 | Saved searches and subscription management | ✅ Done |
-| Notification worker and email delivery | ⏳ Not started |
+| Job alert worker, retries, email unsubscribe, and monitoring | ✅ Done |
 
 ## Running locally
 
@@ -108,8 +105,8 @@ email as soon as a new job matches.
 
 1. **Start the database and Redis.** This reads `docker-compose.yml` and boots two
    containers — `jobeller-postgres-1` (the app's database, exposed on host port
-   `5433`) and `jobeller-redis-1` (authentication rate limits, exposed on `6380`, and
-   ready for the future notification queue). Data is kept in the `pgdata` Docker
+   `5433`) and `jobeller-redis-1` (authentication rate limits, exposed on `6380`).
+   Data is kept in the `pgdata` Docker
    volume, so it survives container restarts.
 
    ```bash
@@ -180,8 +177,8 @@ email as soon as a new job matches.
 
 4. **Run database migrations.** This connects to the Postgres container from step 1
    and applies every migration under `backend/migrations/versions/` in order —
-   currently twelve migrations, which create the jobs, users, favorites, saved searches, and auth
-   session tables,
+   currently thirteen migrations, which create jobs, users, favorites, saved searches,
+   job alerts, and auth sessions,
    add salary and visa fields, add email verification/session versioning, and add
    stable source scopes and snapshot state for reliable job synchronization.
 
@@ -403,6 +400,41 @@ included — so no browser automation is needed for these.
    > Greenhouse doesn't expose structured `level`/`education`/`employment_type`/years-
    > of-experience fields — only a title and a freeform description — so those columns
    > are left `null` for Greenhouse-sourced jobs for now.
+
+## Running job alerts
+
+Apply migration `0013` with `uv run alembic upgrade head` from `backend/` before
+starting the updated API and worker. Run the worker as a separate supervised
+process with the same database, `SECRET_KEY`, public `BACKEND_URL` and
+`FRONTEND_URL`, and `SMTP_*` settings as the API.
+
+```bash
+cd backend
+uv run python -m app.commands.job_alerts
+```
+
+An applied scraper snapshot queues one email per verified active user and newly
+inserted job, even when several searches match. Snapshot replays, updates, reopened
+jobs, and existing database jobs do not enqueue again. The worker checks job
+availability and the originally matching searches before each send. Delivery
+errors retry after 1 minute initially, then double up to an hour. The
+worker records a terminal failure after `JOB_ALERT_MAX_ATTEMPTS` attempts, eight
+by default. SMTP acceptance followed by a lost connection or worker crash can
+lead to another delivery attempt. Retries reuse the same `Message-ID`.
+
+The email link opens a confirmation page that pauses the matching searches when
+confirmed. An HTTPS backend also enables the email client's one-click POST flow.
+Configure the SMTP relay to DKIM-sign both unsubscribe headers for clients that
+require it. Exclude or redact `/api/job-alerts/unsubscribe/` paths in access logs
+because these URLs contain signed capabilities. [RFC 8058](https://www.rfc-editor.org/rfc/rfc8058.html#section-4)
+
+Poll `GET /health/job-alerts` from the deployment's monitor with the scraper
+service bearer key. The response includes the worker heartbeat, queue counts and
+ages, recent terminal failures, and each observed board's last applied and observed
+snapshot plus failures since the last apply. It returns `503` for a stale worker,
+overdue delivery or retry, recent terminal failure, or stale or quarantined source.
+Compare the reported boards with the configured scraper list when checking coverage.
+The alert thresholds are in `.env.example`. Keep `/health` as the API liveness probe.
 
 ## API overview
 

@@ -46,6 +46,12 @@ class Settings(BaseSettings):
     smtp_from_email: str = ""
     smtp_starttls: bool = True
     email_verification_expire_hours: int = Field(default=24, gt=0)
+    job_alert_poll_seconds: int = Field(default=5, ge=1, le=60)
+    job_alert_max_attempts: int = Field(default=8, ge=1, le=20)
+    job_alert_stale_worker_seconds: int = Field(default=180, ge=60)
+    job_alert_overdue_seconds: int = Field(default=300, gt=0)
+    job_alert_failure_window_seconds: int = Field(default=3600, gt=0)
+    job_alert_stale_source_seconds: int = Field(default=10800, gt=0)
 
     @property
     def cors_origins_list(self) -> list[str]:

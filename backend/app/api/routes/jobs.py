@@ -10,7 +10,7 @@ from app.models.job import Job
 from app.schemas.job import JobCreate, JobList, JobRead, JobSyncRequest, JobSyncResult
 from app.schemas.job_filters import JobListQuery
 from app.services.job_matching import job_filter_conditions
-from app.services.job_sync import sync_snapshot
+from app.services.job_sync import acquire_sync_lock, sync_snapshot
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
 
@@ -51,6 +51,7 @@ async def create_job(
     _: None = Depends(require_service_auth),
     db: AsyncSession = Depends(get_db),
 ) -> Job:
+    await acquire_sync_lock(db, payload.source, payload.source_scope)
     job = Job(**payload.model_dump())
     db.add(job)
     await db.commit()

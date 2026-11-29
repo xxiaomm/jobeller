@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import auth, favorites, health, jobs, saved_searches
+from app.api.routes import auth, favorites, health, job_alerts, jobs, saved_searches
 from app.core.config import settings
 
 app = FastAPI(title="Jobell API")
@@ -19,3 +19,4 @@ app.include_router(jobs.router)
 app.include_router(auth.router)
 app.include_router(favorites.router)
 app.include_router(saved_searches.router)
+app.include_router(job_alerts.router)

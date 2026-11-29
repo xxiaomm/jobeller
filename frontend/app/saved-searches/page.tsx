@@ -39,7 +39,7 @@ export default function SavedSearchesPage() {
       )}
       {!isLoading && user && token && (
         <>
-          <p className="text-sm text-neutral-600">Email alerts are coming soon.</p>
+          <p className="text-sm text-neutral-600">Active searches email you when a new job matches.</p>
           <SavedSearchList key={user.id} token={token} />
         </>
       )}

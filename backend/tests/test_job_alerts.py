@@ -1,0 +1,192 @@
+from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage
+import smtplib
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import func, select, update
+
+from app.core.config import settings
+from app.db.session import get_db
+from app.main import app
+from app.models.job_alert import JobAlert, JobAlertHeartbeat
+from app.services.job_alerts import record_job_alert_heartbeat, send_next_job_alert, unsubscribe_token
+from test_core_flows import SERVICE_HEADERS, create_user, job_payload
+from sync_helpers import complete_snapshot
+
+
+async def save_search(client, token, name, **filters):
+    result = await client.post("/api/saved-searches", headers={"Authorization": f"Bearer {token}"},
+                               json={"name": name, "filters": filters})
+    assert result.status_code == 201
+    return result.json()["id"]
+
+
+def snapshot(*jobs, minutes=0):
+    return complete_snapshot({
+        "source": "test", "source_scope": "acme", "company": "Acme",
+        "snapshot_at": (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat(),
+        "jobs": list(jobs),
+    })
+
+
+async def submit(client, payload):
+    result = await client.post("/api/jobs/sync", json=payload, headers=SERVICE_HEADERS)
+    assert result.status_code == 200, result.text
+    return result.json()
+
+
+@pytest.fixture
+def configure_alert_mail(monkeypatch):
+    monkeypatch.setattr(settings, "smtp_from_email", "alerts@example.test")
+    monkeypatch.setattr(settings, "backend_url", "https://api.example.test")
+
+
+async def test_alerts_only_for_new_applied_matches_and_deduplicate_overlapping_searches(
+    client, email_sender, configure_alert_mail,
+):
+    old = job_payload("old", title="Backend Engineer")
+    assert (await submit(client, snapshot(old)))["created"] == 1
+    token = await create_user(client, email_sender)
+    await save_search(client, token, "Backend", title="backend")
+    await save_search(client, token, "Remote", title="engineer", location="remote")
+    other = await create_user(client, email_sender, "other@example.com")
+    await save_search(client, other, "Completely different", title="Designer")
+
+    new = job_payload("new", title="Backend Engineer")
+    quarantine = snapshot(new, minutes=1)
+    assert (await submit(client, quarantine))["status"] == "quarantined"
+    incomplete = {**snapshot(old, new, minutes=2), "snapshot_complete": False, "scrape_error": "upstream timeout"}
+    assert (await submit(client, incomplete))["status"] == "rejected"
+    async for db in app.dependency_overrides[get_db]():
+        assert await db.scalar(select(func.count()).select_from(JobAlert)) == 0
+
+    accepted = snapshot(old, new, minutes=3)
+    assert (await submit(client, accepted))["created"] == 1
+    assert (await submit(client, accepted))["created"] == 1
+    updated = {**old, "title": "Senior Backend Engineer"}
+    assert (await submit(client, snapshot(updated, new, minutes=4)))["updated"] == 1
+    assert (await submit(client, snapshot(new, minutes=5)))["deactivated"] == 1
+    assert (await submit(client, snapshot(updated, new, minutes=6)))["created"] == 0
+
+    emails: list[EmailMessage] = []
+
+    async def deliver(email):
+        emails.append(email)
+
+    async for db in app.dependency_overrides[get_db]():
+        assert await send_next_job_alert(db, deliver) is True
+        assert await send_next_job_alert(db, deliver) is False
+        assert await db.scalar(select(func.count()).select_from(JobAlert)) == 1
+        alert = await db.scalar(select(JobAlert))
+        assert alert.status == "sent" and alert.attempts == 1 and len(alert.search_ids) == 2
+    assert len(emails) == 1
+    assert str(emails[0]["To"]) == "user@example.com"
+    assert str(emails[0]["List-Unsubscribe-Post"]) == "List-Unsubscribe=One-Click"
+    raw_unsubscribe = next(line for line in emails[0].as_bytes().splitlines() if line.startswith(b"List-Unsubscribe:"))
+    assert raw_unsubscribe == f"List-Unsubscribe: {emails[0]['List-Unsubscribe']}".encode()
+    assert "/jobs/" in emails[0].get_content()
+
+
+async def test_retry_has_stable_message_id_then_terminal_failure_and_monitoring(
+    client, email_sender, configure_alert_mail, monkeypatch,
+):
+    monkeypatch.setattr(settings, "job_alert_max_attempts", 2)
+    token = await create_user(client, email_sender)
+    await save_search(client, token, "Backend", title="backend")
+    await submit(client, snapshot(job_payload("new", title="Backend Engineer")))
+    calls = []
+
+    async def fail(email):
+        calls.append(str(email["Message-ID"]))
+        raise smtplib.SMTPDataError(451, b"Temporary SMTP failure with private details")
+
+    assert (await client.get("/health/job-alerts")).status_code == 401
+    health = await client.get("/health/job-alerts", headers=SERVICE_HEADERS)
+    assert health.status_code == 503 and "worker_stale" in health.json()["issues"]
+    async for db in app.dependency_overrides[get_db]():
+        await record_job_alert_heartbeat(db)
+        assert await send_next_job_alert(db, fail)
+        assert not await send_next_job_alert(db, fail)
+        alert = await db.scalar(select(JobAlert))
+        assert alert.status == "pending" and alert.attempts == 1 and alert.last_error == "SMTPDataError (451)"
+        assert alert.next_attempt_at > datetime.now(timezone.utc).replace(tzinfo=None)
+        await db.execute(update(JobAlert).values(next_attempt_at=func.now()))
+        await db.commit()
+        assert await send_next_job_alert(db, fail)
+        assert not await send_next_job_alert(db, fail)
+        await db.refresh(alert)
+        assert alert.status == "failed" and alert.attempts == 2 and alert.finished_at is not None
+    assert len(calls) == 2 and calls[0] == calls[1]
+    health = await client.get("/health/job-alerts", headers=SERVICE_HEADERS)
+    assert health.status_code == 503
+    assert health.json()["issues"] == ["recent_delivery_failures"]
+    assert health.json()["queue"]["failed"] == 1
+    assert health.json()["sources"][0]["last_applied_snapshot_at"] is not None
+    assert "private details" not in health.text
+
+
+async def test_unsubscribe_get_is_safe_and_post_pauses_only_matching_searches(
+    client, email_sender, configure_alert_mail,
+):
+    token = await create_user(client, email_sender)
+    auth = {"Authorization": f"Bearer {token}"}
+    backend = await save_search(client, token, "Backend", title="Backend")
+    remote = await save_search(client, token, "Remote", location="Remote")
+    design = await save_search(client, token, "Design", title="Designer")
+    await submit(client, snapshot(job_payload("sent", title="Backend Engineer")))
+    await submit(client, snapshot(job_payload("sent", title="Backend Engineer"),
+                                  job_payload("queued", title="Backend Engineer"), minutes=1))
+
+    async def deliver(email):
+        assert email["List-Unsubscribe"]
+
+    async for db in app.dependency_overrides[get_db]():
+        # Make the first job's email deterministic even if both were queued in the same second.
+        await db.execute(update(JobAlert).where(JobAlert.job_id == 2).values(
+            next_attempt_at=datetime.now(timezone.utc) + timedelta(minutes=1)))
+        await db.commit()
+        assert await send_next_job_alert(db, deliver)
+        sent = await db.scalar(select(JobAlert).where(JobAlert.status == "sent"))
+        unsubscribe = f"/api/job-alerts/unsubscribe/{unsubscribe_token(sent.id)}"
+
+    assert (await client.get(unsubscribe)).status_code == 200
+    searches = (await client.get("/api/saved-searches", headers=auth)).json()
+    assert all(search["is_enabled"] for search in searches)
+    assert (await client.post(unsubscribe)).status_code == 422
+    invalid = f"/api/job-alerts/unsubscribe/{uuid4().hex}.{'0' * 64}"
+    assert (await client.post(invalid, data={"List-Unsubscribe": "One-Click"})).status_code == 404
+    response = await client.post(unsubscribe, files={"List-Unsubscribe": (None, "One-Click")})
+    assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
+    searches = (await client.get("/api/saved-searches", headers=auth)).json()
+    assert {s["id"]: s["is_enabled"] for s in searches} == {backend: False, remote: False, design: True}
+
+    async def must_not_deliver(_):
+        pytest.fail("Unsubscribed job alert was sent")
+
+    async for db in app.dependency_overrides[get_db]():
+        await db.execute(update(JobAlert).where(JobAlert.status == "pending").values(next_attempt_at=func.now()))
+        await db.commit()
+        assert await send_next_job_alert(db, must_not_deliver)
+        assert await db.scalar(select(func.count()).select_from(JobAlert).where(JobAlert.status == "cancelled")) == 1
+    assert (await client.patch(f"/api/saved-searches/{backend}", json={"is_enabled": True}, headers=auth)).status_code == 200
+    assert (await client.post(unsubscribe, data={"List-Unsubscribe": "One-Click"})).status_code == 200
+    searches = (await client.get("/api/saved-searches", headers=auth)).json()
+    assert {s["id"]: s["is_enabled"] for s in searches}[backend]
+
+
+async def test_monitoring_reports_quarantine_staleness_and_queue_delay(client, email_sender):
+    token = await create_user(client, email_sender)
+    await save_search(client, token, "Acme", company="Acme")
+    accepted = snapshot(job_payload("one"), job_payload("two"), minutes=-200)
+    await submit(client, accepted)
+    assert (await submit(client, snapshot(job_payload("unexpected"), minutes=-100)))["status"] == "quarantined"
+    async for db in app.dependency_overrides[get_db]():
+        await record_job_alert_heartbeat(db)
+        await db.execute(update(JobAlert).values(next_attempt_at=datetime.now(timezone.utc) - timedelta(minutes=6)))
+        await db.execute(update(JobAlertHeartbeat).values(last_polled_at=datetime.now(timezone.utc) - timedelta(minutes=4)))
+        await db.commit()
+    health = await client.get("/health/job-alerts", headers=SERVICE_HEADERS)
+    assert health.status_code == 503
+    assert set(health.json()["issues"]) == {"worker_stale", "queue_overdue", "sources_stale", "sources_quarantined"}
+    assert health.json()["sources"][0]["unsuccessful_since_last_apply"] == 1

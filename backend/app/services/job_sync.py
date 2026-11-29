@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.models.job import Job, JobSnapshot, JobSyncState
 from app.schemas.job import JobCreate, JobSyncRequest, JobSyncResult
+from app.services.job_alerts import enqueue_job_alerts
 
 
 async def acquire_database_lock(db: AsyncSession, lock_key: str) -> None:
@@ -43,6 +44,7 @@ async def apply_jobs(payload: JobSyncRequest, db: AsyncSession) -> JobSyncResult
         }
     else:
         existing_jobs = {}
+    new_external_ids = set(external_ids) - existing_jobs.keys()
     now = datetime.now(timezone.utc)
     content_fields = set(JobCreate.model_fields) - {
         "source", "source_scope", "external_id", "is_active",
@@ -87,14 +89,17 @@ async def apply_jobs(payload: JobSyncRequest, db: AsyncSession) -> JobSyncResult
                 (Job.external_id.in_(changed_external_ids), now), else_=Job.updated_at,
             ) if changed_external_ids else Job.updated_at,
         )
-        await db.execute(
-            insert_stmt.on_conflict_do_update(
-                index_elements=[Job.source, Job.source_scope, Job.external_id],
-                set_=update_fields,
-            )
+        stmt = insert_stmt.on_conflict_do_update(
+            index_elements=[Job.source, Job.source_scope, Job.external_id],
+            set_=update_fields,
         )
+        if new_external_ids:
+            written = await db.execute(stmt.returning(Job.id, Job.external_id))
+            await enqueue_job_alerts(db, [job_id for job_id, external_id in written if external_id in new_external_ids])
+        else:
+            await db.execute(stmt)
 
-    created = len(set(external_ids) - existing_jobs.keys())
+    created = len(new_external_ids)
     updated_count = len(changed_external_ids)
 
     stale_stmt = select(Job).where(
