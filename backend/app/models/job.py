@@ -59,6 +59,7 @@ class JobSyncState(Base):
     source_scope: Mapped[str] = mapped_column(String(255), primary_key=True)
     latest_snapshot_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     latest_observed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    suspended_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     baseline_count: Mapped[Optional[int]] = mapped_column(Integer)
     candidate_id: Mapped[Optional[str]] = mapped_column(String(36))
     candidate_first_seen_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))

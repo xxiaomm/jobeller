@@ -78,6 +78,7 @@ function JobDetail({ job }: { job: Job }) {
       </div>
 
       <div className="flex flex-wrap gap-1.5">
+        {job.source_suspended && <Badge className="bg-amber-100 text-amber-900">Source unavailable</Badge>}
         <Badge>{job.location ?? "Location N/A"}</Badge>
         {job.level && <Badge>{job.level}</Badge>}
         {experience && <Badge>{experience}</Badge>}
@@ -92,14 +93,14 @@ function JobDetail({ job }: { job: Job }) {
       </p>
 
       <div className="flex items-center gap-2 sm:self-start">
-        <a
+        {!job.source_suspended && <a
           href={job.url}
           target="_blank"
           rel="noopener noreferrer"
           className="inline-flex flex-1 items-center justify-center rounded-md bg-neutral-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-neutral-700 sm:flex-none"
         >
           Apply on company site
-        </a>
+        </a>}
         <FavoriteButton jobId={job.id} />
       </div>
     </Card>

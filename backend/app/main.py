@@ -12,14 +12,21 @@ from app.api.routes import auth, company_options, favorites, health, job_alerts,
 from app.core.access_log import VERIFICATION_API_PATH, SensitiveAccessLogFilter
 from app.core.boards import get_configured_boards
 from app.core.config import settings
+from app.db.session import async_session_factory
 from app.schemas.auth import PASSWORD_REQUIREMENTS
+from app.services.job_sync import suspend_job_sources
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     try:
-        get_configured_boards()
+        boards = get_configured_boards()
     except BoardManifestError as exc:
         raise RuntimeError(f"Cannot start backend: {exc}") from None
+    disabled_boards = [board for board in boards if not board.enabled]
+    if disabled_boards:
+        async with async_session_factory() as db:
+            await suspend_job_sources(db, disabled_boards)
     yield
 
 

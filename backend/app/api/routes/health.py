@@ -5,6 +5,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import require_service_auth
+from app.core.boards import Board, get_configured_boards
 from app.core.config import settings
 from app.db.session import get_db
 from app.models.job import JobSnapshot, JobSyncState
@@ -20,7 +21,11 @@ async def health() -> dict[str, str]:
 
 
 @router.get("/health/job-alerts", dependencies=[Depends(require_service_auth)])
-async def job_alert_health(response: Response, db: AsyncSession = Depends(get_db)) -> dict:
+async def job_alert_health(
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    configured_boards: list[Board] = Depends(get_configured_boards),
+) -> dict:
     now = datetime.now(timezone.utc)
     recent_cutoff = now - timedelta(seconds=settings.job_alert_failure_window_seconds)
     pending = JobAlert.status == "pending"
@@ -52,6 +57,7 @@ async def job_alert_health(response: Response, db: AsyncSession = Depends(get_db
     board_rows = (await db.execute(select(JobSyncState, source_failures).order_by(
         JobSyncState.source, JobSyncState.source_scope,
     ))).all()
+    disabled = {(board.source, board.token) for board in configured_boards if not board.enabled}
     sources = [
         {
             "source": board.source,
@@ -60,9 +66,11 @@ async def job_alert_health(response: Response, db: AsyncSession = Depends(get_db
             "last_observed_snapshot_at": board.latest_observed_at,
             "unsuccessful_since_last_apply": failures,
             "quarantined": board.candidate_id is not None,
+            "awaiting_sync": board.suspended_at is not None,
             "stale": board.latest_snapshot_at is None or normalize_database_datetime(board.latest_snapshot_at) < source_cutoff,
         }
         for board, failures in board_rows
+        if (board.source, board.source_scope) not in disabled
     ]
     issues = []
     if last_poll is None or normalize_database_datetime(last_poll) < now - timedelta(seconds=settings.job_alert_stale_worker_seconds):
@@ -82,6 +90,8 @@ async def job_alert_health(response: Response, db: AsyncSession = Depends(get_db
         issues.append("sources_stale")
     if any(source["quarantined"] for source in sources):
         issues.append("sources_quarantined")
+    if any(source["awaiting_sync"] for source in sources):
+        issues.append("sources_awaiting_sync")
 
     response.headers["Cache-Control"] = "no-store"
     if issues:

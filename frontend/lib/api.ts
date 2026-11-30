@@ -30,6 +30,7 @@ export type Job = {
   url: string;
   description: string | null;
   posted_at: string | null;
+  source_suspended: boolean;
 };
 
 export type JobFilters = {

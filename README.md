@@ -464,6 +464,11 @@ Both archives include the same default `boards.json`. To customize it, set
 service's environment. The API and scraper validate the manifest at startup.
 A missing file or invalid content fails startup with the path and reason.
 Restart both services after changing the manifest.
+Setting `enabled: false` for a board hides its jobs and cancels its pending
+alerts when the API starts. Bookmarks and email links still open the job
+details with a source-unavailable status. To restore the board, set
+`enabled: true`, restart the services, and let a fresh complete snapshot be
+applied. Apply migration `0016` before deploying this change.
 
 ## API overview
 

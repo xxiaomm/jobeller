@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_db
 from app.models.job import Job
+from app.services.job_matching import job_source_suspended
 
 router = APIRouter(prefix="/api/companies", tags=["companies"])
 
@@ -23,7 +24,11 @@ async def company_options(
         return []
     company_key = func.lower(Job.company)
     open_jobs = func.count().filter(Job.is_active.is_(True))
-    stmt = select(func.min(Job.company).label("name"), open_jobs.label("open_jobs")).group_by(company_key)
+    stmt = (
+        select(func.min(Job.company).label("name"), open_jobs.label("open_jobs"))
+        .where(~job_source_suspended())
+        .group_by(company_key)
+    )
     if term:
         stmt = stmt.where(company_key.contains(term.lower(), autoescape=True)).order_by(case(
             (company_key == term.lower(), 0),

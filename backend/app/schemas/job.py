@@ -1,11 +1,15 @@
 from datetime import datetime, timezone
-from typing import Annotated, List, Literal, Optional
+from typing import Annotated, List, Literal, Optional, TYPE_CHECKING
 from uuid import UUID
 
 from pydantic import (
     AnyHttpUrl, AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, TypeAdapter,
     field_validator, model_validator,
 )
+
+
+if TYPE_CHECKING:
+    from app.models.job import Job
 
 
 NonNegativeDbInteger = Annotated[int, Field(strict=True, ge=0, le=2_147_483_647)]
@@ -109,6 +113,11 @@ class JobRead(JobBase):
     last_seen_at: datetime
     created_at: datetime
     updated_at: datetime
+    source_suspended: bool = False
+
+    @classmethod
+    def from_job(cls, job: "Job", source_suspended: bool) -> "JobRead":
+        return cls.model_validate(job).model_copy(update={"source_suspended": source_suspended})
 
 
 class JobList(BaseModel):

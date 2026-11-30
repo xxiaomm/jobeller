@@ -1,9 +1,9 @@
 import re
 
-from sqlalchemy import case, func
+from sqlalchemy import case, exists, func
 from sqlalchemy.sql.elements import ColumnElement
 
-from app.models.job import Job
+from app.models.job import Job, JobSyncState
 from app.schemas.job_filters import JobFilters
 
 
@@ -25,8 +25,16 @@ def job_filter_ordering(filters: JobFilters) -> list[ColumnElement]:
     return [*order, Job.posted_at.desc().nullslast(), Job.id.desc()]
 
 
+def job_source_suspended() -> ColumnElement[bool]:
+    return exists().where(
+        JobSyncState.source == Job.source,
+        JobSyncState.source_scope == Job.source_scope,
+        JobSyncState.suspended_at.is_not(None),
+    )
+
+
 def job_filter_conditions(filters: JobFilters) -> list[ColumnElement[bool]]:
-    conditions = []
+    conditions = [~job_source_suspended()]
     if filters.title:
         words, _ = title_search_terms(filters.title)
         if words:

@@ -13,6 +13,7 @@ from app.models.job import Job
 from app.models.user import User
 from app.schemas.favorite import FavoriteStatus
 from app.schemas.job import JobRead
+from app.services.job_matching import job_source_suspended
 
 router = APIRouter(prefix="/api/favorites", tags=["favorites"])
 
@@ -21,14 +22,14 @@ router = APIRouter(prefix="/api/favorites", tags=["favorites"])
 async def list_favorite_jobs(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-) -> List[Job]:
+) -> List[JobRead]:
     stmt = (
-        select(Job)
+        select(Job, job_source_suspended())
         .join(Favorite, Favorite.job_id == Job.id)
         .where(Favorite.user_id == current_user.id)
         .order_by(Favorite.created_at.desc())
     )
-    return (await db.execute(stmt)).scalars().all()
+    return [JobRead.from_job(job, suspended) for job, suspended in await db.execute(stmt)]
 
 
 @router.post("/{job_id}", response_model=FavoriteStatus)
