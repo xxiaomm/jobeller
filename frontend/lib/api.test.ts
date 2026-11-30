@@ -48,6 +48,7 @@ describe("job list URL state", () => {
 
     const query = filtersToSearchParams(filters);
 
+    expect(query.get("title")).toBe("Backend Engineer");
     expect(query.getAll("companies")).toEqual(["Airbnb", "Stripe & Co"]);
     expect(filtersFromSearchParams(query)).toEqual(filters);
   });

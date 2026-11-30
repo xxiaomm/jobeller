@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 
 import { CompanyFilter } from "@/components/company-filter";
 import { Button } from "@/components/ui/button";
@@ -22,10 +22,10 @@ const VISA_OPTIONS = [
 
 const EMPTY_FILTERS: JobFilters = {};
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
+function Field({ label, htmlFor, children }: { label: string; htmlFor?: string; children: React.ReactNode }) {
   return (
     <div className="flex min-w-[9rem] flex-1 flex-col gap-1">
-      <Label>{label}</Label>
+      <Label htmlFor={htmlFor}>{label}</Label>
       {children}
     </div>
   );
@@ -39,10 +39,13 @@ export function JobFilters({
   onApply: (filters: JobFilters) => void;
 }) {
   const [draft, setDraft] = useState<JobFilters>(initialFilters);
+  const titleId = useId();
 
   const set = (key: Exclude<keyof JobFilters, "companies">) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     setDraft((prev) => ({ ...prev, [key]: e.target.value }));
   };
+
+  const apply = () => onApply({ ...draft, title: draft.title?.trim() || undefined });
 
   const handleReset = () => {
     setDraft(EMPTY_FILTERS);
@@ -51,8 +54,11 @@ export function JobFilters({
 
   return (
     <Card className="flex flex-wrap items-end gap-3">
-      <Field label="Title">
-        <Input value={draft.title ?? ""} onChange={set("title")} placeholder="e.g. Engineer" />
+      <Field label="Job title" htmlFor={titleId}>
+        <Input id={titleId} type="search" maxLength={255} value={draft.title ?? ""} onChange={set("title")}
+          placeholder="e.g. AI Engineer" onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.nativeEvent.isComposing) apply();
+          }} />
       </Field>
       <CompanyFilter selected={draft.companies ?? []} onChange={(companies) => setDraft((previous) => ({
         ...previous, companies, company: undefined,
@@ -92,7 +98,7 @@ export function JobFilters({
       </Field>
 
       <div className="flex shrink-0 gap-2">
-        <Button type="button" className="w-auto whitespace-nowrap" onClick={() => onApply(draft)}>
+        <Button type="button" className="w-auto whitespace-nowrap" onClick={apply}>
           Apply filters
         </Button>
         <Button type="button" variant="outline" className="w-auto whitespace-nowrap" onClick={handleReset}>

@@ -11,7 +11,7 @@ CompanyName = Annotated[str, StringConstraints(strip_whitespace=True, min_length
 
 
 class SearchTerms(BaseModel):
-    title: Optional[str] = None
+    title: Optional[str] = Field(default=None, max_length=255)
     company: Optional[str] = None
     companies: Optional[list[CompanyName]] = Field(default=None, max_length=20)
     location: Optional[str] = None

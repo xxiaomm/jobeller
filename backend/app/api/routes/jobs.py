@@ -9,7 +9,7 @@ from app.db.session import get_db
 from app.models.job import Job
 from app.schemas.job import JobCreate, JobList, JobRead, JobSyncRequest, JobSyncResult
 from app.schemas.job_filters import JobListQuery
-from app.services.job_matching import job_filter_conditions
+from app.services.job_matching import job_filter_conditions, job_filter_ordering
 from app.services.job_sync import acquire_sync_lock, sync_snapshot
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
@@ -28,7 +28,7 @@ async def list_jobs(
     stmt = (
         select(Job)
         .where(*filters)
-        .order_by(Job.posted_at.desc().nullslast(), Job.id.desc())
+        .order_by(*job_filter_ordering(query))
         .offset((page - 1) * page_size)
         .limit(page_size)
     )

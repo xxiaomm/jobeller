@@ -9,10 +9,12 @@ from sqlalchemy import func, select, update
 from app.core.config import settings
 from app.db.session import get_db
 from app.main import app
+from app.models.job import Job
 from app.models.job_alert import JobAlert, JobAlertHeartbeat
 from app.models.saved_search import SavedSearch
 from app.services.job_alerts import record_job_alert_heartbeat, send_next_job_alert, unsubscribe_token
 from test_core_flows import SERVICE_HEADERS, create_user, job_payload
+from test_postgres_sync import pg_db  # noqa: F401
 from sync_helpers import complete_snapshot
 
 
@@ -93,6 +95,68 @@ async def test_alerts_only_for_new_applied_matches_and_deduplicate_overlapping_s
     raw_unsubscribe = next(line for line in emails[0].as_bytes().splitlines() if line.startswith(b"List-Unsubscribe:"))
     assert raw_unsubscribe == f"List-Unsubscribe: {emails[0]['List-Unsubscribe']}".encode()
     assert "/jobs/" in emails[0].get_content()
+
+
+async def check_title_keyword_search(client, email_sender):
+    token = await create_user(client, email_sender)
+    criteria = {"title": "AI Engineer", "companies": ["Acme"]}
+    await save_search(client, token, "AI titles", **criteria)
+    headers = {"Authorization": f"Bearer {token}"}
+    saved = (await client.get("/api/saved-searches", headers=headers)).json()[0]
+    assert saved["filters"] == criteria
+
+    await submit(client, {**snapshot(minutes=-1), "allow_empty_snapshot": True})
+    jobs = [
+        job_payload("engineer", title="Senior ML/AI Engineer"),
+        job_payload("hyphen", title="AI-ML Engineer"),
+        job_payload("developer", title="AI Developer"),
+        job_payload("scientist", title="Senior AI Research Scientist"),
+        job_payload("retail", title="Retail Engineer"),
+        job_payload("ml-only", title="Machine Learning Engineer"),
+        {**job_payload("description", title="Software Developer"), "description": "Work as an AI Engineer."},
+        job_payload("cpp", title="C++ Developer"),
+        job_payload("csharp", title="C# Developer"),
+    ]
+    assert (await submit(client, snapshot(*jobs)))["created"] == len(jobs)
+
+    async def search(**params):
+        response = await client.get("/api/jobs", params=params)
+        assert response.status_code == 200, response.text
+        return [item["external_id"] for item in response.json()["items"]]
+
+    ranked = await search(**saved["filters"])
+    assert set(ranked[:2]) == {"engineer", "hyphen"}
+    assert set(ranked[2:]) == {"developer", "scientist"}
+    assert set(await search(title="ai")) == set(ranked)
+    assert set(await search(title="Engineer")) == {"engineer", "hyphen", "retail", "ml-only"}
+    assert set(await search(title="Senior AI Engineer")) == {"engineer", "scientist"}
+    assert await search(title="C++") == ["cpp"]
+
+    async def deliver(_message):
+        pass
+
+    async for db in app.dependency_overrides[get_db]():
+        for _ in ranked:
+            assert await send_next_job_alert(db, deliver)
+        assert not await send_next_job_alert(db, deliver)
+        sent = await db.scalars(select(Job.external_id).join(JobAlert).where(JobAlert.status == "sent"))
+        assert set(sent) == set(ranked)
+
+
+async def test_title_keyword_search(client, email_sender, configure_alert_mail):
+    await check_title_keyword_search(client, email_sender)
+
+
+@pytest.mark.postgres
+async def test_postgres_title_keyword_search(client, email_sender, configure_alert_mail, pg_db, monkeypatch):
+    factory, _ = pg_db
+
+    async def database():
+        async with factory() as db:
+            yield db
+
+    monkeypatch.setitem(app.dependency_overrides, get_db, database)
+    await check_title_keyword_search(client, email_sender)
 
 
 async def test_retry_has_stable_message_id_then_terminal_failure_and_monitoring(

@@ -1,14 +1,38 @@
-from sqlalchemy import func
+import re
+
+from sqlalchemy import case, func
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.models.job import Job
 from app.schemas.job_filters import JobFilters
 
 
+def title_search_terms(keyword: str) -> tuple[list[str], bool]:
+    words = list(dict.fromkeys(word for word in re.split(r"[\s/,()\-–—]+", keyword.lower()) if word))
+    # In an AI/ML search, Engineer signals a preference for engineering roles.
+    prefer_engineer = "engineer" in words and ("ai" in words or "ml" in words)
+    return [word for word in words if not (prefer_engineer and word == "engineer")], prefer_engineer
+
+
+def title_contains_word(word: str) -> ColumnElement[bool]:
+    return func.lower(Job.title).regexp_match(rf"(^|\W|_)({re.escape(word)})(\W|_|$)")
+
+
+def job_filter_ordering(filters: JobFilters) -> list[ColumnElement]:
+    order = []
+    if filters.title and title_search_terms(filters.title)[1]:
+        order.append(case((title_contains_word("engineer"), 1), else_=0).desc())
+    return [*order, Job.posted_at.desc().nullslast(), Job.id.desc()]
+
+
 def job_filter_conditions(filters: JobFilters) -> list[ColumnElement[bool]]:
     conditions = []
     if filters.title:
-        conditions.append(Job.title.icontains(filters.title, autoescape=True))
+        words, _ = title_search_terms(filters.title)
+        if words:
+            conditions.extend(title_contains_word(word) for word in words)
+        else:
+            conditions.append(Job.title.icontains(filters.title, autoescape=True))
     if filters.company:
         conditions.append(Job.company.icontains(filters.company, autoescape=True))
     if filters.companies:
