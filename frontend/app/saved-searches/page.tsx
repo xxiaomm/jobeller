@@ -8,11 +8,14 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { WorkLocationFilters } from "@/components/work-location-filters";
 import {
   ApiError,
   deleteSavedSearch,
   fetchSavedSearches,
   filtersToSearchParams,
+  REGION_OPTIONS,
+  WORKPLACE_OPTIONS,
   updateSavedSearch,
   type SavedSearch,
   type SavedSearchFilters,
@@ -108,7 +111,9 @@ function SavedSearchCard({ search, token, onUpdate, onDelete }: {
   const [mode, setMode] = useState<"view" | "edit" | "delete">("view");
   const [isPending, setIsPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const matches = `/?${filtersToSearchParams(search.filters)}`;
+  const matches = `/?${filtersToSearchParams({ ...search.filters, workplaceType: search.filters.workplace_type })}`;
+  const region = REGION_OPTIONS.find(({ value }) => value === search.filters.region)?.label;
+  const workplace = WORKPLACE_OPTIONS.find(({ value }) => value === search.filters.workplace_type)?.label;
 
   function show(nextMode: typeof mode) {
     setError(null);
@@ -148,6 +153,8 @@ function SavedSearchCard({ search, token, onUpdate, onDelete }: {
                 <dt className="text-neutral-600">Companies</dt><dd>{search.filters.companies.join(", ")}</dd>
               </div>
             )}
+            {region && <div><dt className="text-neutral-600">Country or region</dt><dd>{region}</dd></div>}
+            {workplace && <div><dt className="text-neutral-600">Work arrangement</dt><dd>{workplace}</dd></div>}
           </dl>
           <div className="flex flex-wrap items-center gap-2">
             <Link href={matches} className="mr-2 text-sm font-medium underline">View matches</Link>
@@ -212,9 +219,13 @@ function EditSearchForm({ search, isPending, onCancel, onSave }: {
         <CompanyFilter selected={filters.companies ?? []} onChange={(companies) => setFilters((previous) => ({
           ...previous, companies, company: undefined,
         }))} />
+        <WorkLocationFilters region={filters.region} workplaceType={filters.workplace_type}
+          onChange={({ region, workplaceType }) => setFilters((previous) => ({
+            ...previous, region, workplace_type: workplaceType,
+          }))} />
       </div>
       <div className="flex flex-wrap gap-2">
-        <Button type="submit" className="w-auto" disabled={isPending || !name.trim() || (!filters.companies?.length && ![filters.title, filters.company, filters.location].some((value) => value?.trim()))}>
+        <Button type="submit" className="w-auto" disabled={isPending || !name.trim() || (!filters.companies?.length && ![filters.title, filters.company, filters.location, filters.region, filters.workplace_type].some((value) => value?.trim()))}>
           {isPending ? "Saving…" : "Save changes"}
         </Button>
         <Button type="button" variant="outline" className="w-auto" disabled={isPending} onClick={onCancel}>Cancel</Button>

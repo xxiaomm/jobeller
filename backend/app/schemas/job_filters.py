@@ -4,6 +4,7 @@ from typing import Annotated, Optional
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints, field_validator
 
 from app.schemas.job import validate_database_text
+from app.schemas.job_location import JobRegion, WorkplaceType
 
 
 CompanyName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255),
@@ -15,6 +16,8 @@ class SearchTerms(BaseModel):
     company: Optional[str] = None
     companies: Optional[list[CompanyName]] = Field(default=None, max_length=20)
     location: Optional[str] = None
+    region: Optional[JobRegion] = None
+    workplace_type: Optional[WorkplaceType] = None
 
     @field_validator("title", "company", "location", mode="before")
     @classmethod

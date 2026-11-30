@@ -6,30 +6,34 @@ import { useId, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { ApiError, createSavedSearch, type JobFilters, type SavedSearchFilters } from "@/lib/api";
+import { ApiError, createSavedSearch, REGION_OPTIONS, WORKPLACE_OPTIONS, type JobFilters, type SavedSearchFilters } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 
 export function SaveSearch({ filters, action = "Save search" }: { filters: JobFilters; action?: string }) {
   const { user, token, isLoading } = useAuth();
-  const { title, company, companies, location, ...otherFilters } = filters;
+  const { title, company, companies, location, region, workplaceType, ...otherFilters } = filters;
 
   if (isLoading) return null;
   if (Object.values(otherFilters).some(Boolean)) {
-    return <p className="text-sm text-neutral-600">To save this search, apply only title, company, and location filters.</p>;
+    return <p className="text-sm text-neutral-600">Level, education, experience, salary, visa, and date filters cannot be saved yet.</p>;
   }
-  if (!companies?.length && ![title, company, location].some((value) => value?.trim())) return null;
+  if (!companies?.length && ![title, company, location, region, workplaceType].some((value) => value?.trim())) return null;
   if (!user || !token) {
     return <Link href="/login" className="self-start text-sm font-medium underline">
       {action === "Subscribe" ? "Log in to subscribe" : "Log in to save this search"}
     </Link>;
   }
 
-  return <SaveSearchForm key={user.id} filters={{ title, company, companies, location }} token={token} action={action} />;
+  return <SaveSearchForm key={user.id} filters={{ title, company, companies, location, region, workplace_type: workplaceType }} token={token} action={action} />;
 }
 
 function SaveSearchForm({ filters, token, action }: { filters: SavedSearchFilters; token: string; action: string }) {
   const id = useId();
-  const [name, setName] = useState(() => [filters.title, filters.company, filters.companies?.join(", "), filters.location].filter(Boolean).join(" · ").slice(0, 100));
+  const [name, setName] = useState(() => [
+    filters.title, filters.company, filters.companies?.join(", "), filters.location,
+    REGION_OPTIONS.find(({ value }) => value === filters.region)?.label,
+    WORKPLACE_OPTIONS.find(({ value }) => value === filters.workplace_type)?.label,
+  ].filter(Boolean).join(" · ").slice(0, 100));
   const [isOpen, setIsOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isSaved, setIsSaved] = useState(false);

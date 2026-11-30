@@ -1,5 +1,5 @@
 import pytest
-from sqlalchemy import func, inspect, select
+from sqlalchemy import MetaData, Table, func, inspect, select
 from sqlalchemy.exc import IntegrityError
 
 from app.models.job import Job
@@ -20,14 +20,17 @@ async def test_postgres_url_migration_preserves_jobs_and_source_identity_constra
     factory, migrate = pg_db
     await migrate("0010", downgrade=True)
     async with factory() as db:
-        job = Job(**job_payload("before-migration"))
-        db.add(job)
+        connection = await db.connection()
+        historical_jobs = await connection.run_sync(lambda conn: Table("jobs", MetaData(), autoload_with=conn))
+        result = await db.execute(historical_jobs.insert().values(**job_payload("before-migration"))
+                                  .returning(*historical_jobs.columns))
+        before = dict(result.mappings().one())
         await db.commit()
-        before = {column.name: getattr(job, column.name) for column in Job.__table__.columns}
     await migrate("head")
     async with factory() as db:
         job = await db.get(Job, before["id"])
-        assert {column.name: getattr(job, column.name) for column in Job.__table__.columns} == before
+        assert {column: getattr(job, column) for column in before} == before
+        assert job.country_code is None and job.workplace_type is None
         connection = await db.connection()
         constraints = await connection.run_sync(lambda conn: inspect(conn).get_unique_constraints("jobs"))
         assert not any(constraint["column_names"] == ["url"] for constraint in constraints)

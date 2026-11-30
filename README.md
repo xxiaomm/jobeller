@@ -481,7 +481,7 @@ applied. Apply migration `0016` before deploying this change.
 
 - `GET /health` — health check
 - `GET /api/jobs` — list jobs; supports filtering by `title`, `company`, `level`,
-  `location`, `min_years`, `max_years`, `education`, `posted_after`, `posted_before`,
+  `location`, `region`, `workplace_type`, `min_years`, `max_years`, `education`, `posted_after`, `posted_before`,
   `is_active`, plus pagination via `page`/`page_size`
 - `GET /api/jobs/{id}` — job detail
 - `POST /api/jobs` — create a job (for admin tooling); requires the service Bearer key
@@ -580,7 +580,7 @@ refresh/logout ordering, predecessor rejection after grace, and migration round 
   message if the request fails. Real PostgreSQL tests cover overlapping saves,
   repeated removals, and user isolation.
 - `GET /api/saved-searches` / `POST /api/saved-searches` — list or create the current
-  user's searches. Save applied title, company, and location filters from the job
+  user's searches. Save applied title, company, location, region, and work arrangement filters from the job
   board. At least one is required. Each account can save up to 20 searches, including
   paused searches. A duplicate or an attempt to exceed the limit returns `409`.
 - `PATCH /api/saved-searches/{id}` / `DELETE /api/saved-searches/{id}` — rename,

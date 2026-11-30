@@ -25,6 +25,13 @@ def response(data, *, status=200):
 
 
 class LeverTests(unittest.TestCase):
+    def test_normalizes_structured_country_and_workplace_when_known(self):
+        payload = lever.to_job_payload({**posting("a"), "country": "ca", "workplaceType": "hybrid"}, "Acme", "acme")
+        self.assertEqual(payload["country_code"], "CA")
+        self.assertEqual(payload["workplace_type"], "hybrid")
+        unspecified = lever.to_job_payload({**posting("a"), "workplaceType": "unspecified"}, "Acme", "acme")
+        self.assertNotIn("workplace_type", unspecified)
+
     def test_only_submits_after_all_pages_including_empty_terminator(self):
         pages = [response([posting("a"), posting("b")]), response([posting("c")]), response([])]
         accepted = response({"status": "applied", "created": 3, "updated": 0, "deactivated": 0})

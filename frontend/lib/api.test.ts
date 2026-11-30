@@ -38,6 +38,8 @@ describe("job list URL state", () => {
       company: "Acme",
       companies: ["Airbnb", "Stripe & Co"],
       location: "Remote",
+      region: "us",
+      workplaceType: "remote",
       level: "Senior",
       education: "Bachelor's",
       minYears: "5",
@@ -50,6 +52,8 @@ describe("job list URL state", () => {
 
     expect(query.get("title")).toBe("Backend Engineer");
     expect(query.getAll("companies")).toEqual(["Airbnb", "Stripe & Co"]);
+    expect(query.get("region")).toBe("us");
+    expect(query.get("workplace_type")).toBe("remote");
     expect(filtersFromSearchParams(query)).toEqual(filters);
   });
 

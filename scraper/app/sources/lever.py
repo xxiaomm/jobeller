@@ -81,6 +81,8 @@ def validate_raw_job(job: Any) -> None:
 def to_job_payload(raw_job: dict[str, Any], company_name: str, board_token: str) -> dict[str, Any]:
     categories = raw_job.get("categories") or {}
     created_at = raw_job.get("createdAt")
+    country = raw_job.get("country")
+    workplace = raw_job.get("workplaceType")
     return {
         "source": "lever",
         "source_scope": board_token,
@@ -88,6 +90,9 @@ def to_job_payload(raw_job: dict[str, Any], company_name: str, board_token: str)
         "company": company_name,
         "title": raw_job["text"],
         "location": categories.get("location"),
+        **({"country_code": country.upper()} if isinstance(country, str) and len(country) == 2
+           and country.isascii() and country.isalpha() else {}),
+        **({"workplace_type": workplace} if workplace in ("remote", "hybrid", "on-site") else {}),
         "employment_type": categories.get("commitment"),
         "url": raw_job["hostedUrl"],
         "description": raw_job.get("descriptionPlain"),

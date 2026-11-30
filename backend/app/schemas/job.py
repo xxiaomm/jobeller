@@ -7,6 +7,7 @@ from pydantic import (
     field_validator, model_validator,
 )
 
+from app.schemas.job_location import WorkplaceType
 
 if TYPE_CHECKING:
     from app.models.job import Job
@@ -32,6 +33,8 @@ class JobBase(BaseModel):
     title: str
     level: Optional[str] = None
     location: Optional[str] = None
+    country_code: Optional[str] = None
+    workplace_type: Optional[WorkplaceType] = None
     min_years_experience: Optional[int] = None
     max_years_experience: Optional[int] = None
     education: Optional[str] = None
@@ -54,6 +57,7 @@ class JobCreate(JobBase):
     title: str = Field(min_length=1, max_length=255)
     level: Optional[str] = Field(default=None, max_length=50)
     location: Optional[str] = Field(default=None, max_length=2048)
+    country_code: Optional[str] = Field(default=None, pattern=r"^[A-Z]{2}$")
     education: Optional[str] = Field(default=None, max_length=50)
     employment_type: Optional[str] = Field(default=None, max_length=50)
     visa_type: Optional[str] = Field(default=None, max_length=50)

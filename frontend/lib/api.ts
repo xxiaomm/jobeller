@@ -34,11 +34,26 @@ export type Job = {
   source_suspended: boolean;
 };
 
+export const REGION_OPTIONS = [
+  { value: "us", label: "United States" },
+  { value: "ca", label: "Canada" },
+  { value: "europe", label: "Europe" },
+  { value: "cn", label: "China" },
+] as const;
+
+export const WORKPLACE_OPTIONS = [
+  { value: "remote", label: "Remote" },
+  { value: "hybrid", label: "Hybrid" },
+  { value: "on-site", label: "On-site" },
+] as const;
+
 export type JobFilters = {
   title?: string;
   company?: string;
   companies?: string[];
   location?: string;
+  region?: (typeof REGION_OPTIONS)[number]["value"];
+  workplaceType?: (typeof WORKPLACE_OPTIONS)[number]["value"];
   level?: string;
   education?: string;
   minYears?: string;
@@ -100,6 +115,8 @@ const FILTER_PARAM_NAMES: Record<Exclude<keyof JobFilters, "companies">, string>
   title: "title",
   company: "company",
   location: "location",
+  region: "region",
+  workplaceType: "workplace_type",
   level: "level",
   education: "education",
   minYears: "min_years",
@@ -125,6 +142,8 @@ export function filtersFromSearchParams(searchParams: URLSearchParams): JobFilte
     company: searchParams.get("company") ?? undefined,
     companies: companies.length ? companies : undefined,
     location: searchParams.get("location") ?? undefined,
+    region: REGION_OPTIONS.find((option) => option.value === searchParams.get("region"))?.value,
+    workplaceType: WORKPLACE_OPTIONS.find((option) => option.value === searchParams.get("workplace_type"))?.value,
     level: searchParams.get("level") ?? undefined,
     education: searchParams.get("education") ?? undefined,
     minYears: searchParams.get("min_years") ?? undefined,
@@ -194,7 +213,9 @@ export async function removeFavorite(jobId: number, token: string): Promise<void
   await apiFetch(`/api/favorites/${jobId}`, { method: "DELETE", token });
 }
 
-export type SavedSearchFilters = Pick<JobFilters, "title" | "company" | "companies" | "location">;
+export type SavedSearchFilters = Pick<JobFilters, "title" | "company" | "companies" | "location" | "region"> & {
+  workplace_type?: JobFilters["workplaceType"];
+};
 
 export type SavedSearch = {
   id: number;

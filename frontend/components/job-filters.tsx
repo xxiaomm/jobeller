@@ -8,6 +8,7 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
+import { WorkLocationFilters } from "@/components/work-location-filters";
 import type { JobFilters } from "@/lib/api";
 
 const VISA_OPTIONS = [
@@ -41,7 +42,7 @@ export function JobFilters({
   const [draft, setDraft] = useState<JobFilters>(initialFilters);
   const titleId = useId();
 
-  const set = (key: Exclude<keyof JobFilters, "companies">) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
+  const set = (key: Exclude<keyof JobFilters, "companies" | "region" | "workplaceType">) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     setDraft((prev) => ({ ...prev, [key]: e.target.value }));
   };
 
@@ -72,6 +73,8 @@ export function JobFilters({
       <Field label="Location">
         <Input value={draft.location ?? ""} onChange={set("location")} placeholder="e.g. Remote" />
       </Field>
+      <WorkLocationFilters region={draft.region} workplaceType={draft.workplaceType}
+        onChange={(filters) => setDraft((previous) => ({ ...previous, ...filters }))} />
       <Field label="Level">
         <Input value={draft.level ?? ""} onChange={set("level")} placeholder="e.g. Senior" />
       </Field>

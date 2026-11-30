@@ -99,6 +99,75 @@ async def test_alerts_only_for_new_applied_matches_and_deduplicate_overlapping_s
     assert "/jobs/" in emails[0].get_content()
 
 
+async def check_work_location_filters(client, email_sender):
+    token = await create_user(client, email_sender)
+    criteria = {"title": "PyTorch", "region": "us", "workplace_type": "remote"}
+    saved_id = await save_search(client, token, "US remote", **criteria)
+    headers = {"Authorization": f"Bearer {token}"}
+    saved = (await client.get("/api/saved-searches", headers=headers)).json()
+    assert saved[0]["filters"] == criteria
+    assert saved[0]["id"] == saved_id
+    await submit(client, {**snapshot(minutes=-1), "allow_empty_snapshot": True})
+
+    jobs = [
+        job_payload("us-text", location="United States - Remote", title="PyTorch Developer"),
+        {**job_payload("us-structured", location=None, title="PyTorch Engineer"),
+         "country_code": "US", "workplace_type": "remote"},
+        job_payload("us-other-title", location="USA (Remote)"),
+        {**job_payload("ca-hybrid", location="Toronto Remote"), "country_code": "CA", "workplace_type": "hybrid"},
+        {**job_payload("europe-onsite", location="On-site"), "country_code": "DE"},
+        job_payload("cn-onsite", location="Shanghai, China (On-site)"),
+        job_payload("us-hybrid", location="Seattle (Hybrid / Remote days)"),
+        job_payload("unknown-region", location="Remote"),
+        job_payload("unknown-mode", location="United States"),
+        job_payload("australia", location="Australia (Remote)"),
+    ]
+    assert (await submit(client, snapshot(*jobs)))["created"] == len(jobs)
+    for region, workplace_type, expected in (
+        ("us", "remote", {"us-text", "us-structured", "us-other-title"}),
+        ("us", "hybrid", {"us-hybrid"}),
+        ("ca", "hybrid", {"ca-hybrid"}),
+        ("ca", "remote", set()),
+        ("europe", "on-site", {"europe-onsite"}),
+        ("cn", "on-site", {"cn-onsite"}),
+    ):
+        response = await client.get("/api/jobs", params={"region": region, "workplace_type": workplace_type})
+        assert response.status_code == 200
+        assert {item["external_id"] for item in response.json()["items"]} == expected
+    response = await client.get("/api/jobs", params=saved[0]["filters"])
+    assert response.status_code == 200
+    assert {item["external_id"] for item in response.json()["items"]} == {"us-text", "us-structured"}
+
+    sent = []
+
+    async def deliver(message):
+        sent.append(message)
+
+    async for db in app.dependency_overrides[get_db]():
+        assert await send_next_job_alert(db, deliver)
+        assert await send_next_job_alert(db, deliver)
+        assert not await send_next_job_alert(db, deliver)
+        sent_jobs = await db.scalars(select(Job.external_id).join(JobAlert).where(JobAlert.status == "sent"))
+        assert set(sent_jobs) == {"us-text", "us-structured"}
+    assert len(sent) == 2
+
+
+async def test_work_location_filters_match_in_search_and_alerts(client, email_sender, configure_alert_mail):
+    await check_work_location_filters(client, email_sender)
+
+
+@pytest.mark.postgres
+async def test_postgres_work_location_filters(client, email_sender, configure_alert_mail, pg_db, monkeypatch):
+    factory, _ = pg_db
+
+    async def database():
+        async with factory() as db:
+            yield db
+
+    monkeypatch.setitem(app.dependency_overrides, get_db, database)
+    await check_work_location_filters(client, email_sender)
+
+
 async def check_title_keyword_search(client, email_sender):
     token = await create_user(client, email_sender)
     criteria = {"title": "AI Engineer", "companies": ["Acme"]}

@@ -1,10 +1,38 @@
 import re
 
-from sqlalchemy import case, exists, func
+from sqlalchemy import and_, case, exists, func, or_
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.models.job import Job, JobSyncState
 from app.schemas.job_filters import JobFilters
+
+
+EUROPE_CODES = tuple(
+    "AD AL AT BA BE BG BY CH CY CZ DE DK EE ES FI FR GB GR HR HU IE IS IT LI LT LU LV MC MD ME "
+    "MK MT NL NO PL PT RO RS SE SI SK SM UA VA XK".split()
+)
+REGION_CODES = {"us": ("US",), "ca": ("CA",), "europe": EUROPE_CODES, "cn": ("CN",)}
+REGION_LOCATION_TERMS = {
+    "us": (
+        r"united states|usa|u[.]s[.]?a[.]?|us|california|san francisco|los angeles|new york|"
+        r"seattle|boston|chicago|austin|denver|washington dc|美国"
+    ),
+    "ca": r"canada|canadian|ontario|qu[eé]bec|british columbia|alberta|toronto|vancouver|montr[eé]al|ottawa|加拿大",
+    "europe": (
+        r"europe|european union|eu|uk|united kingdom|england|scotland|wales|ireland|germany|france|"
+        r"netherlands|spain|italy|portugal|switzerland|austria|belgium|denmark|finland|norway|sweden|"
+        r"poland|czechia|czech republic|greece|romania|hungary|ukraine|iceland|luxembourg|estonia|"
+        r"latvia|lithuania|croatia|slovakia|slovenia|bulgaria|serbia|malta|cyprus|albania|"
+        r"andorra|belarus|bosnia|liechtenstein|moldova|monaco|montenegro|north macedonia|san marino|"
+        r"vatican city|kosovo|london|berlin|paris|amsterdam|dublin|madrid|barcelona|欧洲"
+    ),
+    "cn": r"china|mainland china|prc|beijing|shanghai|shenzhen|guangzhou|hangzhou|chengdu|中国|北京|上海|深圳|广州",
+}
+
+
+def location_contains(terms: str) -> ColumnElement[bool]:
+    # Match location words, not fragments such as "us" in "Australia".
+    return func.lower(func.coalesce(Job.location, "")).regexp_match(f"(^|[^a-z0-9])({terms})([^a-z0-9]|$)")
 
 
 def title_search_terms(keyword: str) -> tuple[list[str], bool]:
@@ -47,6 +75,18 @@ def job_filter_conditions(filters: JobFilters) -> list[ColumnElement[bool]]:
         conditions.append(func.lower(Job.company).in_([name.lower() for name in filters.companies]))
     if filters.location:
         conditions.append(Job.location.icontains(filters.location, autoescape=True))
+    if filters.region:
+        conditions.append(or_(
+            Job.country_code.in_(REGION_CODES[filters.region]),
+            and_(Job.country_code.is_(None), location_contains(REGION_LOCATION_TERMS[filters.region])),
+        ))
+    if filters.workplace_type:
+        workplace_type = func.coalesce(Job.workplace_type, case(
+            (location_contains("hybrid"), "hybrid"),
+            (location_contains("on[- ]?site|in[- ]office"), "on-site"),
+            (and_(location_contains("remote"), ~location_contains("not remote|no remote")), "remote"),
+        ))
+        conditions.append(workplace_type == filters.workplace_type)
     if filters.level:
         conditions.append(Job.level == filters.level)
     if filters.education:
