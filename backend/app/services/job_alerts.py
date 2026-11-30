@@ -13,6 +13,7 @@ from typing import Optional
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from pydantic import ValidationError
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -118,19 +119,38 @@ async def send_next_job_alert(
             SavedSearch.id.in_(alert.search_ids), SavedSearch.user_id == alert.user_id,
             SavedSearch.is_enabled.is_(True),
         ))).all()
+        conditions = []
+        for criteria in filters:
+            try:
+                conditions.append(and_(*job_filter_conditions(JobFilters.model_validate(criteria))))
+            except ValidationError:
+                logger.warning("Job alert %s has an invalid saved search filter", alert.id)
+        if filters and not conditions:
+            alert.status = "failed"
+            alert.finished_at = datetime.now(timezone.utc)
+            alert.last_error = "Invalid saved search filters"
+            return True
+
         job = None
-        if recipient and filters:
-            job = await db.scalar(select(Job).where(Job.id == alert.job_id, or_(*[
-                and_(*job_filter_conditions(JobFilters.model_validate(criteria))) for criteria in filters
-            ])))
+        if recipient and conditions:
+            job = await db.scalar(select(Job).where(Job.id == alert.job_id, or_(*conditions)))
         if job is None:
             alert.status = "cancelled"
             alert.finished_at = datetime.now(timezone.utc)
             return True
 
+        try:
+            message = alert_email(alert, job, recipient)
+        except ValueError:
+            alert.status = "failed"
+            alert.finished_at = datetime.now(timezone.utc)
+            alert.last_error = "Invalid email data"
+            logger.warning("Job alert %s has invalid email data", alert.id)
+            return True
+
         alert.attempts += 1
         try:
-            await send(alert_email(alert, job, recipient))
+            await send(message)
         except (OSError, smtplib.SMTPException) as exc:
             now = datetime.now(timezone.utc)
             alert.last_error = type(exc).__name__

@@ -10,6 +10,7 @@ from app.core.config import settings
 from app.db.session import get_db
 from app.main import app
 from app.models.job_alert import JobAlert, JobAlertHeartbeat
+from app.models.saved_search import SavedSearch
 from app.services.job_alerts import record_job_alert_heartbeat, send_next_job_alert, unsubscribe_token
 from test_core_flows import SERVICE_HEADERS, create_user, job_payload
 from sync_helpers import complete_snapshot
@@ -131,6 +132,39 @@ async def test_retry_has_stable_message_id_then_terminal_failure_and_monitoring(
     assert health.json()["queue"]["failed"] == 1
     assert health.json()["sources"][0]["last_applied_snapshot_at"] is not None
     assert "private details" not in health.text
+
+
+async def test_invalid_saved_search_fails_one_alert_and_next_alert_sends(
+    client, email_sender, configure_alert_mail,
+):
+    token = await create_user(client, email_sender)
+    bad_search = await save_search(client, token, "Backend", title="Backend")
+    await save_search(client, token, "Design", title="Designer")
+    await submit(client, {**snapshot(minutes=-1), "allow_empty_snapshot": True})
+    await submit(client, snapshot(job_payload("backend", title="Backend Engineer"),
+                                  job_payload("design", title="Product Designer")))
+    sent = []
+
+    async def deliver(message):
+        sent.append(str(message["Subject"]))
+
+    async for db in app.dependency_overrides[get_db]():
+        await db.execute(update(SavedSearch).where(SavedSearch.id == bad_search).values(
+            filters={"title": {"invalid": True}},
+        ))
+        await db.execute(update(JobAlert).where(JobAlert.job_id == 1).values(
+            next_attempt_at=datetime.now(timezone.utc) - timedelta(minutes=1),
+        ))
+        await db.commit()
+
+        assert await send_next_job_alert(db, deliver)
+        assert sent == []
+        failed = await db.scalar(select(JobAlert).where(JobAlert.job_id == 1))
+        assert failed.status == "failed"
+        assert failed.last_error == "Invalid saved search filters"
+        await db.commit()
+        assert await send_next_job_alert(db, deliver)
+        assert sent == ["New job match: Product Designer at Acme"]
 
 
 async def test_unsubscribe_get_is_safe_and_post_pauses_only_matching_searches(
