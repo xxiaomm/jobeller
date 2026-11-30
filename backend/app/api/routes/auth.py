@@ -89,8 +89,12 @@ def set_oauth_cookie(response: Response, state_value: str) -> None:
 
 async def send_verification_email(user: User, sender: EmailSender) -> None:
     token = create_email_verification_token(user.id, user.email, user.auth_version)
-    verification_url = f"{settings.backend_url}/api/auth/verify-email?{urlencode({'token': token})}"
+    verification_url = verification_page_url(token)
     await sender.send_verification(user.email, verification_url)
+
+
+def verification_page_url(token: str) -> str:
+    return f"{settings.frontend_url.rstrip('/')}/auth/verify-email#{urlencode({'token': token})}"
 
 
 @router.post("/signup", response_model=Message, status_code=status.HTTP_201_CREATED)
@@ -123,7 +127,7 @@ async def signup(
     try:
         await send_verification_email(user, sender)
     except Exception as exc:
-        logger.exception("Failed to send signup verification email")
+        logger.warning("Failed to send signup verification email (%s)", type(exc).__name__)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=(
@@ -155,7 +159,7 @@ async def resend_verification(
         try:
             await send_verification_email(user, sender)
         except Exception as exc:
-            logger.exception("Failed to resend verification email")
+            logger.warning("Failed to resend verification email (%s)", type(exc).__name__)
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Verification email could not be sent. Try again later.",
@@ -165,9 +169,8 @@ async def resend_verification(
 
 @router.get("/verify-email")
 async def verify_email(token: str) -> RedirectResponse:
-    fragment = urlencode({"token": token})
     return RedirectResponse(
-        f"{settings.frontend_url}/auth/verify-email#{fragment}",
+        verification_page_url(token),
         headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
     )
 

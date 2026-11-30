@@ -1,10 +1,33 @@
-from fastapi import FastAPI
+import logging
+
+from fastapi import FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.api.routes import auth, favorites, health, job_alerts, jobs, saved_searches
+from app.core.access_log import VERIFICATION_API_PATH, VerificationAccessLogFilter
 from app.core.config import settings
+from app.schemas.auth import PASSWORD_REQUIREMENTS
 
 app = FastAPI(title="Jobell API")
+logging.getLogger("uvicorn.access").addFilter(VerificationAccessLogFilter())
+
+
+@app.exception_handler(RequestValidationError)
+async def handle_request_validation_error(request: Request, exc: RequestValidationError):
+    if request.url.path.rstrip("/").endswith(VERIFICATION_API_PATH):
+        # Validation errors may contain submitted values or fragments of raw JSON.
+        password_error = any(tuple(error["loc"]) == ("body", "password") for error in exc.errors())
+        message = PASSWORD_REQUIREMENTS if password_error else "Invalid email verification request"
+        return JSONResponse(
+            status_code=422,
+            content={"detail": [{"msg": message}]},
+            headers={"Cache-Control": "no-store"},
+        )
+    return await request_validation_exception_handler(request, exc)
+
 
 app.add_middleware(
     CORSMiddleware,

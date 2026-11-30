@@ -17,5 +17,12 @@ services:
       # host 6380 -> container 6379, to avoid clashing with the jobell project's redis on 6379
       - "6380:6379"
 
+  mailhog:
+    image: mailhog/mailhog:v1.0.1
+    profiles: [dev-mail]
+    ports:
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
+
 volumes:
   pgdata:

@@ -20,7 +20,7 @@ SNAPSHOT_AT = "2026-09-29T12:00:00Z"
 
 
 def verification_token(email_sender, email: str) -> str:
-    return parse_qs(urlparse(email_sender.verification_urls[email][-1]).query)["token"][0]
+    return parse_qs(urlparse(email_sender.verification_urls[email][-1]).fragment)["token"][0]
 
 
 def job_payload(
@@ -95,14 +95,13 @@ async def test_email_signup_requires_verification_before_login(
     )
     assert blocked.status_code == (403 if legacy_pending_password else 401)
 
-    verification_url = email_sender.verification_urls["user@example.com"][-1]
-    parsed = urlparse(verification_url)
-    opened = await client.get(f"{parsed.path}?{parsed.query}")
-    assert opened.status_code == 307
-    target = urlparse(opened.headers["location"])
-    assert target.path == "/auth/verify-email"
-    assert not target.query
-    token = parse_qs(target.fragment)["token"][0]
+    token = verification_token(email_sender, "user@example.com")
+    if legacy_pending_password:
+        opened = await client.get("/api/auth/verify-email", params={"token": token})
+        assert opened.status_code == 307
+        assert opened.headers["location"] == email_sender.verification_urls["user@example.com"][-1]
+        assert opened.headers["cache-control"] == "no-store"
+        assert opened.headers["referrer-policy"] == "no-referrer"
     assert (await client.post("/api/auth/login", data={
         "username": "user@example.com", "password": "Attacker123!",
     })).status_code == (403 if legacy_pending_password else 401)

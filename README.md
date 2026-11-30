@@ -152,11 +152,17 @@ email as soon as a new job matches.
       successful Google login.
 
    Email/password registration sends a link to verify the email and choose a
-   password. Opening the link does not activate the account. Configure
-   `BACKEND_URL` to the public backend origin and set `SMTP_HOST`, `SMTP_PORT`, and
-   `SMTP_FROM_EMAIL` (plus SMTP credentials when required). In development, leaving
-   `SMTP_HOST` empty writes the verification link to the backend log. Production
-   startup requires SMTP configuration.
+   password. Opening the link does not activate the account. The link goes directly
+   to `FRONTEND_URL`. Set `SMTP_HOST`, `SMTP_PORT`, and `SMTP_FROM_EMAIL` (plus SMTP
+   credentials when required). For local development, run `docker compose up -d mailhog`,
+   set `SMTP_HOST=localhost`, `SMTP_PORT=1025`, `SMTP_FROM_EMAIL=jobeller@example.test`,
+   and `SMTP_STARTTLS=false`, and open the local inbox at `http://127.0.0.1:8025`.
+   Production startup requires SMTP configuration.
+
+   Uvicorn omits query strings from access logs for the legacy verification path.
+   Configure any reverse proxy, CDN, or APM to omit query strings for
+   `/api/auth/verify-email` and to exclude its POST body and redirect `Location`
+   header from capture. These can contain an active verification token or a password.
 
    Google login only creates a new account or reclaims an unverified pre-registration;
    reclaiming removes its unknown password and revokes older sessions. If the email
@@ -483,7 +489,7 @@ The alert thresholds are in `.env.example`. Keep `/health` as the API liveness p
   Reusing the same `fetch_id` with an identical payload returns its recorded outcome;
   changing its payload returns `409`. Superseded candidates return `superseded`.
 - `POST /api/auth/signup` — accepts an email and optional name and sends a verification link
-- `GET /api/auth/verify-email` — redirects from the email link to the password setup page
+- `GET /api/auth/verify-email` — redirects previously issued email links to the password setup page
 - `POST /api/auth/verify-email` — accepts the link token and a new password, and activates the account once
 - `POST /api/auth/resend-verification` — sends a new link for a pending account
 - `POST /api/auth/login` — email + password login for verified accounts; returns a

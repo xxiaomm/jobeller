@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 import smtplib
 import ssl
 from contextlib import suppress
@@ -10,9 +9,6 @@ from typing import Protocol
 
 from app.core.config import settings
 
-logger = logging.getLogger(__name__)
-
-
 class EmailSender(Protocol):
     async def send_verification(self, recipient: str, verification_url: str) -> None: ...
 
@@ -20,8 +16,7 @@ class EmailSender(Protocol):
 class SMTPEmailSender:
     async def send_verification(self, recipient: str, verification_url: str) -> None:
         if not settings.smtp_host:
-            logger.warning("Development email verification link for %s: %s", recipient, verification_url)
-            return
+            raise RuntimeError("SMTP is required to send verification emails")
         message = EmailMessage()
         message["Subject"] = "Verify your Jobeller email"
         message["From"] = settings.smtp_from_email
