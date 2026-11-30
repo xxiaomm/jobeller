@@ -54,6 +54,7 @@ class Settings(BaseSettings):
     job_alert_failure_window_seconds: int = Field(default=3600, gt=0)
     job_alert_stale_source_seconds: int = Field(default=10800, gt=0)
     job_board_manifest: Optional[Path] = None
+    job_board_policy_revision: Optional[int] = Field(default=None, ge=1, le=9_223_372_036_854_775_807)
 
     @property
     def cors_origins_list(self) -> list[str]:

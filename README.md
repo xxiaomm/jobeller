@@ -469,9 +469,15 @@ A missing file or invalid content fails startup with the path and reason.
 Restart both services after changing the manifest.
 Setting `enabled: false` for a board hides its jobs and cancels its pending
 alerts when the API starts. Bookmarks and email links still open the job
-details with a source-unavailable status. To restore the board, set
-`enabled: true`, restart the services, and let a fresh complete snapshot be
-applied. Apply migration `0016` before deploying this change.
+details with a source-unavailable status. For rolling deployments, set
+`JOB_BOARD_POLICY_REVISION` on the backend to the same positive integer on every
+instance using the same manifest. Increase it with every policy change so an
+older manifest cannot overwrite the recorded decision. A manifest without a
+revision can suspend an unmanaged board. To restore a suspended board, publish
+`enabled: true` with a newer revision, restart the services, and let a fresh
+complete snapshot be applied. The migration keeps existing suspended boards
+disabled until a revision explicitly restores them. Apply migration `0018`
+before rolling out this change.
 
 ## API overview
 

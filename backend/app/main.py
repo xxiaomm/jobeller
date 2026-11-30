@@ -14,7 +14,7 @@ from app.core.boards import get_configured_boards
 from app.core.config import settings
 from app.db.session import async_session_factory
 from app.schemas.auth import PASSWORD_REQUIREMENTS
-from app.services.job_sync import suspend_job_sources
+from app.services.job_sync import apply_job_source_policy
 
 
 @asynccontextmanager
@@ -23,10 +23,10 @@ async def lifespan(_app: FastAPI):
         boards = get_configured_boards()
     except BoardManifestError as exc:
         raise RuntimeError(f"Cannot start backend: {exc}") from None
-    disabled_boards = [board for board in boards if not board.enabled]
-    if disabled_boards:
+    revision = settings.job_board_policy_revision
+    if boards and (revision is not None or any(not board.enabled for board in boards)):
         async with async_session_factory() as db:
-            await suspend_job_sources(db, disabled_boards)
+            await apply_job_source_policy(db, boards, revision)
     yield
 
 

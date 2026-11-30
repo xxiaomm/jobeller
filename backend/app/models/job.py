@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import Boolean, DateTime, Float, Integer, JSON, String, Text, UniqueConstraint, func
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, Float, Integer, JSON, String, Text, UniqueConstraint, false, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -56,12 +56,17 @@ class Job(Base):
 
 class JobSyncState(Base):
     __tablename__ = "job_sync_states"
+    __table_args__ = (
+        CheckConstraint("NOT source_disabled OR suspended_at IS NOT NULL", name="ck_job_source_disabled_is_suspended"),
+    )
 
     source: Mapped[str] = mapped_column(String(50), primary_key=True)
     source_scope: Mapped[str] = mapped_column(String(255), primary_key=True)
     latest_snapshot_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     latest_observed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     suspended_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    source_disabled: Mapped[bool] = mapped_column(Boolean, server_default=false())
+    board_policy_revision: Mapped[Optional[int]] = mapped_column(BigInteger)
     baseline_count: Mapped[Optional[int]] = mapped_column(Integer)
     candidate_id: Mapped[Optional[str]] = mapped_column(String(36))
     candidate_first_seen_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))

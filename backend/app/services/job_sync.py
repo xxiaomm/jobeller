@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from typing import Optional
 
 from fastapi import HTTPException
 from sqlalchemy import case, func, select, update
@@ -6,7 +7,7 @@ from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.boards import Board, is_source_disabled
+from app.core.boards import Board
 from app.core.config import settings
 from app.models.job import Job, JobSnapshot, JobSyncState
 from app.models.job_alert import JobAlert
@@ -141,19 +142,29 @@ async def supersede_candidate(state: JobSyncState, db: AsyncSession) -> None:
     clear_candidate(state)
 
 
-async def suspend_job_sources(db: AsyncSession, boards: list[Board]) -> None:
+async def apply_job_source_policy(db: AsyncSession, boards: list[Board], revision: Optional[int]) -> None:
     for board in sorted(boards, key=lambda board: (board.source, board.token)):
+        if revision is None and board.enabled:
+            continue
         await acquire_sync_lock(db, board.source, board.token)
         state = await db.get(JobSyncState, (board.source, board.token))
         if state is None:
             state = JobSyncState(source=board.source, source_scope=board.token)
             db.add(state)
+        elif state.board_policy_revision is not None and (revision is None or revision <= state.board_policy_revision):
+            continue
+        state.board_policy_revision = revision
+        disabled = not board.enabled
+        if bool(state.source_disabled) == disabled:
+            continue
+        state.source_disabled = disabled
         state.suspended_at = datetime.now(timezone.utc)
         await supersede_candidate(state, db)
-        await db.execute(update(JobAlert).where(
-            JobAlert.status == "pending",
-            JobAlert.job_id.in_(select(Job.id).where(Job.source == board.source, Job.source_scope == board.token)),
-        ).values(status="cancelled", finished_at=func.now(), last_error="Job source disabled"))
+        if not board.enabled:
+            await db.execute(update(JobAlert).where(
+                JobAlert.status == "pending",
+                JobAlert.job_id.in_(select(Job.id).where(Job.source == board.source, Job.source_scope == board.token)),
+            ).values(status="cancelled", finished_at=func.now(), last_error="Job source disabled"))
     await db.commit()
 
 
@@ -180,9 +191,6 @@ async def sync_snapshot(payload: JobSyncRequest, db: AsyncSession) -> JobSyncRes
                 raise HTTPException(409, "fetch_id was already used for a different snapshot")
         return JobSyncResult(**previous.result)
 
-    if is_source_disabled(payload.source, payload.source_scope):
-        raise HTTPException(409, "Job source is disabled")
-
     now = datetime.now(timezone.utc)
     if payload.snapshot_at - now > MAX_SNAPSHOT_FUTURE_SKEW:
         raise HTTPException(422, "snapshot_at is more than 5 minutes ahead of server time")
@@ -191,8 +199,10 @@ async def sync_snapshot(payload: JobSyncRequest, db: AsyncSession) -> JobSyncRes
     if state is None:
         state = JobSyncState(source=payload.source, source_scope=payload.source_scope)
         db.add(state)
+    if state.source_disabled:
+        raise HTTPException(409, "Job source is disabled")
     if state.suspended_at is not None and payload.snapshot_at <= normalize_database_datetime(state.suspended_at):
-        raise HTTPException(409, "Snapshot must be captured after the source was suspended")
+        raise HTTPException(409, "Snapshot must be captured after the source was re-enabled")
     for latest in (state.latest_snapshot_at, state.latest_observed_at):
         if latest is not None and payload.snapshot_at < normalize_database_datetime(latest):
             raise HTTPException(409, "Snapshot is older than the latest observed snapshot for this source scope")
@@ -294,7 +304,7 @@ async def approve_snapshot(snapshot_id: str, reason: str, db: AsyncSession) -> J
         await db.refresh(state)
     if state is None or state.candidate_id != snapshot.id or snapshot.status != "quarantined":
         raise ValueError("Only the current quarantined snapshot can be approved")
-    if is_source_disabled(snapshot.source, snapshot.source_scope):
+    if state.source_disabled:
         raise ValueError("Job source is disabled")
     interval = state.confirmation_interval_seconds or settings.sync_confirmation_interval_seconds
     if (datetime.now(timezone.utc) - normalize_database_datetime(snapshot.received_at)).total_seconds() > interval * 3:

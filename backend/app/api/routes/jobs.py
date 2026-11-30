@@ -5,7 +5,6 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import require_service_auth
-from app.core.boards import is_source_disabled
 from app.db.session import get_db
 from app.models.job import Job, JobSyncState
 from app.schemas.job import JobCreate, JobList, JobRead, JobSyncRequest, JobSyncResult
@@ -53,11 +52,11 @@ async def create_job(
     db: AsyncSession = Depends(get_db),
 ) -> JobRead:
     await acquire_sync_lock(db, payload.source, payload.source_scope)
-    if is_source_disabled(payload.source, payload.source_scope):
+    state = await db.get(JobSyncState, (payload.source, payload.source_scope))
+    if state is not None and state.source_disabled:
         raise HTTPException(status_code=409, detail="Job source is disabled")
     job = Job(**payload.model_dump())
     db.add(job)
-    state = await db.get(JobSyncState, (payload.source, payload.source_scope))
     source_suspended = state is not None and state.suspended_at is not None
     await db.commit()
     await db.refresh(job)

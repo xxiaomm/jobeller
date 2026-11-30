@@ -57,7 +57,7 @@ async def job_alert_health(
     board_rows = (await db.execute(select(JobSyncState, source_failures).order_by(
         JobSyncState.source, JobSyncState.source_scope,
     ))).all()
-    disabled = {(board.source, board.token) for board in configured_boards if not board.enabled}
+    disabled = {(board.source, board.source_scope) for board, _ in board_rows if board.source_disabled}
     observed = {
         (board.source, board.source_scope): {
             "source": board.source,
@@ -67,7 +67,10 @@ async def job_alert_health(
             "unsuccessful_since_last_apply": failures,
             "quarantined": board.candidate_id is not None,
             "awaiting_sync": board.suspended_at is not None,
-            "stale": board.latest_snapshot_at is None or normalize_database_datetime(board.latest_snapshot_at) < source_cutoff,
+            "stale": (
+                board.latest_observed_at is not None if board.latest_snapshot_at is None
+                else normalize_database_datetime(board.latest_snapshot_at) < source_cutoff
+            ),
         }
         for board, failures in board_rows
         if (board.source, board.source_scope) not in disabled
@@ -75,9 +78,10 @@ async def job_alert_health(
     sources = list(observed.values())
     never_applied = []
     for board in configured_boards:
-        if not board.enabled:
+        key = (board.source, board.token)
+        entry = observed.get(key)
+        if key in disabled or (entry is None and not board.enabled):
             continue
-        entry = observed.get((board.source, board.token))
         if entry is None:
             entry = {
                 "source": board.source,
@@ -105,7 +109,7 @@ async def job_alert_health(
         issues.append("delivery_retries_overdue")
     if queue["recent_failed"]:
         issues.append("recent_delivery_failures")
-    if not observed:
+    if not any(entry["last_observed_snapshot_at"] or entry["last_applied_snapshot_at"] for entry in observed.values()):
         issues.append("no_sources_observed")
     if never_applied:
         issues.append("sources_never_applied")
