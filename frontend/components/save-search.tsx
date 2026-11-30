@@ -9,7 +9,7 @@ import { Label } from "@/components/ui/label";
 import { ApiError, createSavedSearch, type JobFilters, type SavedSearchFilters } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 
-export function SaveSearch({ filters }: { filters: JobFilters }) {
+export function SaveSearch({ filters, action = "Save search" }: { filters: JobFilters; action?: string }) {
   const { user, token, isLoading } = useAuth();
   const { title, company, companies, location, ...otherFilters } = filters;
 
@@ -19,13 +19,15 @@ export function SaveSearch({ filters }: { filters: JobFilters }) {
   }
   if (!companies?.length && ![title, company, location].some((value) => value?.trim())) return null;
   if (!user || !token) {
-    return <Link href="/login" className="self-start text-sm font-medium underline">Log in to save this search</Link>;
+    return <Link href="/login" className="self-start text-sm font-medium underline">
+      {action === "Subscribe" ? "Log in to subscribe" : "Log in to save this search"}
+    </Link>;
   }
 
-  return <SaveSearchForm key={user.id} filters={{ title, company, companies, location }} token={token} />;
+  return <SaveSearchForm key={user.id} filters={{ title, company, companies, location }} token={token} action={action} />;
 }
 
-function SaveSearchForm({ filters, token }: { filters: SavedSearchFilters; token: string }) {
+function SaveSearchForm({ filters, token, action }: { filters: SavedSearchFilters; token: string; action: string }) {
   const id = useId();
   const [name, setName] = useState(() => [filters.title, filters.company, filters.companies?.join(", "), filters.location].filter(Boolean).join(" · ").slice(0, 100));
   const [isOpen, setIsOpen] = useState(false);
@@ -55,7 +57,7 @@ function SaveSearchForm({ filters, token }: { filters: SavedSearchFilters; token
     );
   }
   if (!isOpen) {
-    return <Button type="button" variant="outline" className="w-auto self-start" onClick={() => setIsOpen(true)}>Save search</Button>;
+    return <Button type="button" variant="outline" className="w-auto self-start" onClick={() => setIsOpen(true)}>{action}</Button>;
   }
 
   return (

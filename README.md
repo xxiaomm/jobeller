@@ -78,7 +78,7 @@ email as soon as a new job matches.
 | `frontend/` — job list, URL-synced filters, pagination, and job details | ✅ Done |
 | `frontend/` + `backend/` — user profile and job favorites | ✅ Done |
 | `scraper/` — Greenhouse and Lever public job boards (15 Greenhouse, 5 Lever) | ✅ Done |
-| Company directory and closed-job status | ✅ Done |
+| Company directory, company subscriptions, and closed-job status | ✅ Done |
 | `scraper/` — hourly scheduled fetching for all configured companies | ✅ Done |
 | `scraper/` — persistent run statistics (counts, duration, failures) | ✅ Done |
 | `backend/` — mark missing jobs inactive after a complete company sync | ✅ Done |
@@ -476,7 +476,8 @@ applied. Apply migration `0016` before deploying this change.
 ## API overview
 
 - `GET /api/companies` — enabled companies, open job counts, and most recent
-  accepted sync time. The directory uses the `companies` filter for its job links.
+  accepted sync time. Company directory links and subscriptions use the
+  `companies` filter to match the selected company name exactly.
 
 - `GET /health` — health check
 - `GET /api/jobs` — list jobs; supports filtering by `title`, `company`, `level`,

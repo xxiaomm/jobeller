@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
+import { SaveSearch } from "@/components/save-search";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { ApiError, fetchCompanies, filtersToSearchParams, type CompanySummary, type JobFilters } from "@/lib/api";
@@ -62,6 +63,7 @@ function CompanyCard({ company }: { company: CompanySummary }) {
           : "Awaiting first sync"}
       </p>
       <Link href={`/?${filtersToSearchParams(filters)}`} className="self-start text-sm font-medium underline">View jobs</Link>
+      <SaveSearch filters={filters} action="Subscribe" />
     </Card>
   );
 }
