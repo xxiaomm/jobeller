@@ -66,6 +66,7 @@ function JobDetail({ job }: { job: Job }) {
   const postedAt = formatPostedAt(job.posted_at);
   const experience = formatExperience(job);
   const salary = formatSalary(job);
+  const canApply = job.is_active && !job.source_suspended;
 
   return (
     <Card className="flex flex-col gap-5">
@@ -78,7 +79,9 @@ function JobDetail({ job }: { job: Job }) {
       </div>
 
       <div className="flex flex-wrap gap-1.5">
-        {job.source_suspended && <Badge className="bg-amber-100 text-amber-900">Source unavailable</Badge>}
+        {!canApply && <Badge className="bg-amber-100 text-amber-900">
+          {job.source_suspended ? "Source unavailable" : "Closed"}
+        </Badge>}
         <Badge>{job.location ?? "Location N/A"}</Badge>
         {job.level && <Badge>{job.level}</Badge>}
         {experience && <Badge>{experience}</Badge>}
@@ -93,7 +96,7 @@ function JobDetail({ job }: { job: Job }) {
       </p>
 
       <div className="flex items-center gap-2 sm:self-start">
-        {!job.source_suspended && <a
+        {canApply && <a
           href={job.url}
           target="_blank"
           rel="noopener noreferrer"

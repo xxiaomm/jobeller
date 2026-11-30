@@ -11,6 +11,7 @@ import { formatExperience, formatPostedAt } from "@/lib/job-format";
 export function JobCard({ job }: { job: Job }) {
   const postedAt = formatPostedAt(job.posted_at);
   const experience = formatExperience(job);
+  const canApply = job.is_active && !job.source_suspended;
 
   return (
     <Card className="flex h-full flex-col gap-3">
@@ -28,7 +29,9 @@ export function JobCard({ job }: { job: Job }) {
         </div>
 
         <div className="flex flex-wrap gap-1.5">
-          {job.source_suspended && <Badge className="bg-amber-100 text-amber-900">Source unavailable</Badge>}
+          {!canApply && <Badge className="bg-amber-100 text-amber-900">
+            {job.source_suspended ? "Source unavailable" : "Closed"}
+          </Badge>}
           <Badge>{job.location ?? "Location N/A"}</Badge>
           {job.level && <Badge>{job.level}</Badge>}
           {experience && <Badge>{experience}</Badge>}
@@ -50,7 +53,7 @@ export function JobCard({ job }: { job: Job }) {
       </div>
 
       <div className="mt-auto flex items-center gap-2">
-        {!job.source_suspended && <a
+        {canApply && <a
           href={job.url}
           target="_blank"
           rel="noopener noreferrer"

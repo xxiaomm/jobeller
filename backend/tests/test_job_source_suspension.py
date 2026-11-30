@@ -47,6 +47,9 @@ async def test_suspend_one_company_source_until_a_fresh_snapshot_is_applied(
         jobs = await client.get("/api/jobs", params={"companies": "Acme"})
         assert jobs.status_code == 200
         assert {job["external_id"] for job in jobs.json()["items"]} == expected_ids
+        directory = await client.get("/api/companies")
+        assert directory.status_code == 200
+        assert [(company["name"], company["open_jobs"]) for company in directory.json()] == [("Acme", len(expected_ids))]
         options = await client.get("/api/companies/options", params={"q": "Acme"})
         assert options.json() == [{"name": "Acme", "open_jobs": len(expected_ids)}]
 

@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from jobeller_boards import BoardManifestError
 
-from app.api.routes import auth, company_options, favorites, health, job_alerts, jobs, saved_searches
+from app.api.routes import auth, companies, company_options, favorites, health, job_alerts, jobs, saved_searches
 from app.core.access_log import VERIFICATION_API_PATH, SensitiveAccessLogFilter
 from app.core.boards import get_configured_boards
 from app.core.config import settings
@@ -63,3 +63,4 @@ app.include_router(favorites.router)
 app.include_router(saved_searches.router)
 app.include_router(job_alerts.router)
 app.include_router(company_options.router)
+app.include_router(companies.router)

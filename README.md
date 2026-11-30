@@ -78,6 +78,7 @@ email as soon as a new job matches.
 | `frontend/` — job list, URL-synced filters, pagination, and job details | ✅ Done |
 | `frontend/` + `backend/` — user profile and job favorites | ✅ Done |
 | `scraper/` — Greenhouse and Lever public job boards (15 Greenhouse, 5 Lever) | ✅ Done |
+| Company directory and closed-job status | ✅ Done |
 | `scraper/` — hourly scheduled fetching for all configured companies | ✅ Done |
 | `scraper/` — persistent run statistics (counts, duration, failures) | ✅ Done |
 | `backend/` — mark missing jobs inactive after a complete company sync | ✅ Done |
@@ -446,7 +447,9 @@ service bearer key. The response includes the worker heartbeat, queue counts and
 ages, recent terminal failures, and each observed board's last applied and observed
 snapshot plus failures since the last apply. It returns `503` for a stale worker,
 overdue delivery or retry, recent terminal failure, or stale or quarantined source.
-Compare the reported boards with the configured scraper list when checking coverage.
+Enabled boards without a successful sync appear in `never_applied_sources` and
+also cause a `503`. The scraper, directory, and monitor share the bundled board
+manifest.
 The alert thresholds are in `.env.example`. Keep `/health` as the API liveness probe.
 
 ## Backend and scraper deployment bundles
@@ -471,6 +474,9 @@ details with a source-unavailable status. To restore the board, set
 applied. Apply migration `0016` before deploying this change.
 
 ## API overview
+
+- `GET /api/companies` — enabled companies, open job counts, and most recent
+  accepted sync time. The directory uses the `companies` filter for its job links.
 
 - `GET /health` — health check
 - `GET /api/jobs` — list jobs; supports filtering by `title`, `company`, `level`,

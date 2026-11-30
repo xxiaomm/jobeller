@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import StaticPool
 
 from app.core.config import settings
+from app.core.boards import get_configured_boards
 from app.core.rate_limit import get_rate_limiter
 from app.db.base import Base
 from app.db.session import get_db
@@ -56,6 +57,7 @@ async def client(monkeypatch, email_sender: FakeEmailSender) -> AsyncGenerator[A
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_rate_limiter] = lambda: NoOpRateLimiter()
     app.dependency_overrides[get_email_sender] = lambda: email_sender
+    app.dependency_overrides[get_configured_boards] = lambda: []
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as test_client:
         yield test_client
 

@@ -13,9 +13,9 @@ export function SiteHeader() {
         Jobell
       </Link>
 
-      {!isLoading && (
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
-          {user ? (
+      <nav aria-label="Main navigation" className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+        <Link href="/companies" className="text-neutral-500 hover:text-neutral-900">Companies</Link>
+        {!isLoading && (user ? (
             <>
               <Link href="/favorites" className="text-neutral-500 hover:text-neutral-900">
                 Favorites
@@ -43,9 +43,8 @@ export function SiteHeader() {
                 Sign up
               </Link>
             </>
-          )}
-        </div>
-      )}
+        ))}
+      </nav>
     </header>
   );
 }

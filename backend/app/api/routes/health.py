@@ -58,8 +58,8 @@ async def job_alert_health(
         JobSyncState.source, JobSyncState.source_scope,
     ))).all()
     disabled = {(board.source, board.token) for board in configured_boards if not board.enabled}
-    sources = [
-        {
+    observed = {
+        (board.source, board.source_scope): {
             "source": board.source,
             "source_scope": board.source_scope,
             "last_applied_snapshot_at": board.latest_snapshot_at,
@@ -71,7 +71,28 @@ async def job_alert_health(
         }
         for board, failures in board_rows
         if (board.source, board.source_scope) not in disabled
-    ]
+    }
+    sources = list(observed.values())
+    never_applied = []
+    for board in configured_boards:
+        if not board.enabled:
+            continue
+        entry = observed.get((board.source, board.token))
+        if entry is None:
+            entry = {
+                "source": board.source,
+                "source_scope": board.token,
+                "last_applied_snapshot_at": None,
+                "last_observed_snapshot_at": None,
+                "unsuccessful_since_last_apply": 0,
+                "quarantined": False,
+                "awaiting_sync": False,
+                "stale": False,
+            }
+            sources.append(entry)
+        entry["company"] = board.company
+        if entry["last_applied_snapshot_at"] is None:
+            never_applied.append({"source": board.source, "source_scope": board.token, "company": board.company})
     issues = []
     if last_poll is None or normalize_database_datetime(last_poll) < now - timedelta(seconds=settings.job_alert_stale_worker_seconds):
         issues.append("worker_stale")
@@ -84,8 +105,10 @@ async def job_alert_health(
         issues.append("delivery_retries_overdue")
     if queue["recent_failed"]:
         issues.append("recent_delivery_failures")
-    if not sources:
+    if not observed:
         issues.append("no_sources_observed")
+    if never_applied:
+        issues.append("sources_never_applied")
     if any(source["stale"] for source in sources):
         issues.append("sources_stale")
     if any(source["quarantined"] for source in sources):
@@ -101,5 +124,6 @@ async def job_alert_health(
         "issues": issues,
         "last_worker_poll_at": last_poll,
         "queue": dict(queue),
+        "never_applied_sources": never_applied,
         "sources": sources,
     }

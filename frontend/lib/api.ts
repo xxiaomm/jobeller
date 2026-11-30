@@ -30,6 +30,7 @@ export type Job = {
   url: string;
   description: string | null;
   posted_at: string | null;
+  is_active: boolean;
   source_suspended: boolean;
 };
 
@@ -152,6 +153,17 @@ export async function fetchJobs(params: {
 
 export async function fetchJob(id: string | number): Promise<Job> {
   const response = await apiFetch(`/api/jobs/${id}`);
+  return response.json();
+}
+
+export type CompanySummary = {
+  name: string;
+  open_jobs: number;
+  last_synced_at: string | null;
+};
+
+export async function fetchCompanies(): Promise<CompanySummary[]> {
+  const response = await apiFetch("/api/companies");
   return response.json();
 }
 
