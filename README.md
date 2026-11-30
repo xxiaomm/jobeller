@@ -303,7 +303,7 @@ updated backend suppresses new-board alerts during the first accepted sync.
    uv run python -m app.main --source lever zoox Zoox
    ```
 
-   Sync all enabled boards in `app/companies.py` in one run:
+   Sync all enabled boards in the bundled `boards.json` in one run:
 
    ```bash
    uv run python -m app.main --all
@@ -383,7 +383,7 @@ updated backend suppresses new-board alerts during the first accepted sync.
    `JOBELLER_API_KEY` to the backend's `SCRAPER_API_KEY` value.
 
 4. **Run the hourly scheduler** to fetch every enabled company configured in
-   `scraper/app/companies.py`. It runs one fetch immediately on startup and then
+   `jobeller-boards/src/jobeller_boards/boards.json`. It runs one fetch immediately on startup and then
    repeats every hour. Keep this process running in a supervisor, container, or
    terminal; press `Ctrl+C` to stop it:
 
@@ -448,6 +448,22 @@ snapshot plus failures since the last apply. It returns `503` for a stale worker
 overdue delivery or retry, recent terminal failure, or stale or quarantined source.
 Compare the reported boards with the configured scraper list when checking coverage.
 The alert thresholds are in `.env.example`. Keep `/health` as the API liveness probe.
+
+## Backend and scraper deployment bundles
+
+Run `bash scripts/package-services.sh` from the repository root to build
+`dist/jobeller-backend.tar.gz` and `dist/jobeller-scraper.tar.gz`. CI also
+publishes both archives. Extract each archive into its own deployment directory,
+then run `uv sync --frozen --no-dev` from the extracted `backend/` or `scraper/`
+directory. Keep the included `jobeller-boards/` directory beside the service
+directory so uv can install it. Apply the backend migrations with
+`uv run --frozen --no-dev alembic upgrade head` before starting the API.
+
+Both archives include the same default `boards.json`. To customize it, set
+`JOB_BOARD_MANIFEST` to the local absolute path of the replacement in each
+service's environment. The API and scraper validate the manifest at startup.
+A missing file or invalid content fails startup with the path and reason.
+Restart both services after changing the manifest.
 
 ## API overview
 

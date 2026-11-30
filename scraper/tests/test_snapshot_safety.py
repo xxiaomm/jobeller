@@ -4,7 +4,8 @@ from unittest.mock import Mock, patch
 import httpx
 
 from app import main
-from app.companies import BOARDS, Board
+from app.companies import Board
+from jobeller_boards import read_board_manifest
 from app.sources import greenhouse
 
 
@@ -135,14 +136,13 @@ class SnapshotSafetyTests(unittest.TestCase):
             run.assert_called_once_with([Board("lever", "zoox", "Zoox")], allow_empty_snapshot=False)
 
     def test_bulk_runs_enabled_boards_from_both_sources(self):
-        self.assertEqual(sum(board.enabled and board.source == "greenhouse" for board in BOARDS), 15)
-        self.assertEqual(sum(board.enabled and board.source == "lever" for board in BOARDS), 5)
-        self.assertEqual(len({(board.source, board.token) for board in BOARDS}), len(BOARDS))
-        with patch.object(main, "BOARDS", BOARDS + (Board("lever", "disabled", "Disabled", enabled=False),)), patch.object(
-            main, "run_companies"
-        ) as run:
-            main.run_all()
-            run.assert_called_once_with(list(BOARDS))
+        boards = read_board_manifest()
+        self.assertEqual(sum(board.enabled and board.source == "greenhouse" for board in boards), 15)
+        self.assertEqual(sum(board.enabled and board.source == "lever" for board in boards), 5)
+        self.assertEqual(len({(board.source, board.token) for board in boards}), len(boards))
+        with patch.object(main, "run_companies") as run:
+            main.run_all(boards + (Board("lever", "disabled", "Disabled", enabled=False),))
+            run.assert_called_once_with(list(boards))
 
     def test_failed_single_company_command_exits_nonzero(self):
         with patch.object(main.sys, "argv", ["scraper", "board", "Company"]), patch.object(

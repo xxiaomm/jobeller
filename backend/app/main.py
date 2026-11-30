@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 import logging
 
 from fastapi import FastAPI, Request
@@ -5,13 +6,24 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from jobeller_boards import BoardManifestError
 
 from app.api.routes import auth, company_options, favorites, health, job_alerts, jobs, saved_searches
 from app.core.access_log import VERIFICATION_API_PATH, SensitiveAccessLogFilter
+from app.core.boards import get_configured_boards
 from app.core.config import settings
 from app.schemas.auth import PASSWORD_REQUIREMENTS
 
-app = FastAPI(title="Jobell API")
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    try:
+        get_configured_boards()
+    except BoardManifestError as exc:
+        raise RuntimeError(f"Cannot start backend: {exc}") from None
+    yield
+
+
+app = FastAPI(title="Jobell API", lifespan=lifespan)
 logging.getLogger("uvicorn.access").addFilter(SensitiveAccessLogFilter())
 
 

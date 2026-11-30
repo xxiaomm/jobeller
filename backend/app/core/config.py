@@ -1,4 +1,5 @@
-from typing import Literal
+from typing import Literal, Optional
+from pathlib import Path
 from urllib.parse import urlparse
 
 from pydantic import Field, model_validator
@@ -52,6 +53,7 @@ class Settings(BaseSettings):
     job_alert_overdue_seconds: int = Field(default=300, gt=0)
     job_alert_failure_window_seconds: int = Field(default=3600, gt=0)
     job_alert_stale_source_seconds: int = Field(default=10800, gt=0)
+    job_board_manifest: Optional[Path] = None
 
     @property
     def cors_origins_list(self) -> list[str]:

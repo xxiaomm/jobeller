@@ -211,6 +211,7 @@ dependencies = [
     { name = "fastapi", version = "0.128.8", source = { registry = "https://artifactory.corp.ebay.com/artifactory/api/pypi/pypi-remote/simple/" }, marker = "python_full_version < '3.10'" },
     { name = "fastapi", version = "0.141.1", source = { registry = "https://artifactory.corp.ebay.com/artifactory/api/pypi/pypi-remote/simple/" }, marker = "python_full_version >= '3.10'" },
     { name = "httpx" },
+    { name = "jobeller-boards" },
     { name = "pydantic-settings", version = "2.11.0", source = { registry = "https://artifactory.corp.ebay.com/artifactory/api/pypi/pypi-remote/simple/" }, marker = "python_full_version < '3.10'" },
     { name = "pydantic-settings", version = "2.14.2", source = { registry = "https://artifactory.corp.ebay.com/artifactory/api/pypi/pypi-remote/simple/" }, marker = "python_full_version >= '3.10'" },
     { name = "pyjwt" },
@@ -240,6 +241,7 @@ requires-dist = [
     { name = "email-validator", specifier = ">=2.0" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "httpx", specifier = ">=0.27" },
+    { name = "jobeller-boards", directory = "../jobeller-boards" },
     { name = "pydantic-settings", specifier = ">=2.6" },
     { name = "pyjwt", specifier = ">=2.9" },
     { name = "python-multipart", specifier = ">=0.0.12" },
@@ -748,6 +750,11 @@ sdist = { url = "https://artifactory.corp.ebay.com/artifactory/api/pypi/pypi-rem
 wheels = [
     { url = "https://artifactory.corp.ebay.com/artifactory/api/pypi/pypi-remote/packages/packages/cb/b1/3846dd7f199d53cb17f49cba7e651e9ce294d8497c8c150530ed11865bb8/iniconfig-2.3.0-py3-none-any.whl", hash = "sha256:f631c04d2c48c52b84d0d0549c99ff3859c98df65b3101406327ecc7d53fbf12" },
 ]
+
+[[package]]
+name = "jobeller-boards"
+version = "0.1.0"
+source = { directory = "../jobeller-boards" }
 
 [[package]]
 name = "mako"

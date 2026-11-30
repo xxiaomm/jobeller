@@ -30,3 +30,31 @@ jobs:
         working-directory: backend
       - run: uv run --frozen python -m unittest discover -s tests -v
         working-directory: scraper
+      - run: bash scripts/package-services.sh dist
+      - name: Start services from their deployment bundles
+        run: |
+          bundle_dir=$(mktemp -d)
+          tar -xzf dist/jobeller-backend.tar.gz -C "$bundle_dir"
+          (
+            cd "$bundle_dir/backend"
+            uv sync --frozen --no-dev
+            uv run --frozen --no-dev python - <<'PY'
+          from fastapi.testclient import TestClient
+          from app.main import app
+
+          with TestClient(app) as client:
+              assert client.get("/health").json() == {"status": "ok"}
+          PY
+          )
+          scraper_dir=$(mktemp -d)
+          tar -xzf dist/jobeller-scraper.tar.gz -C "$scraper_dir"
+          (
+            cd "$scraper_dir/scraper"
+            uv sync --frozen --no-dev
+            uv run --frozen --no-dev python -m app.main --stats
+          )
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jobeller-python-services
+          path: dist/jobeller-*.tar.gz
+          if-no-files-found: error

@@ -6,8 +6,9 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 import httpx
+from jobeller_boards import BoardManifestError
 
-from app.companies import BOARDS, Board
+from app.companies import Board, get_configured_boards
 from app.config import API_KEY, API_URL
 from app.sources import greenhouse, lever
 from app.stats import CompanyScrapeStats, ScrapeRunStats, print_recent_stats, save_run_stats
@@ -144,16 +145,16 @@ def run_companies(
     return stats
 
 
-def run_all() -> ScrapeRunStats:
-    return run_companies([board for board in BOARDS if board.enabled])
+def run_all(boards: Sequence[Board]) -> ScrapeRunStats:
+    return run_companies([board for board in boards if board.enabled])
 
 
-def run_on_schedule() -> None:
+def run_on_schedule(boards: Sequence[Board]) -> None:
     """Run all configured sources immediately and then once every hour."""
     print("Starting hourly scraper schedule (interval: 1 hour)")
     while True:
         try:
-            run_all()
+            run_all(boards)
         except Exception as exc:
             # A temporary source/API failure should not stop future scheduled runs.
             print(f"Scheduled scrape failed: {exc}", file=sys.stderr)
@@ -182,15 +183,20 @@ def main() -> None:
     if not bulk_mode and (not args.board_token or not args.company_name):
         parser.error("provide both board_token and company_name")
 
+    try:
+        boards = get_configured_boards()
+    except BoardManifestError as exc:
+        parser.exit(1, f"Cannot start scraper: {exc}\n")
+
     if args.schedule:
         try:
-            run_on_schedule()
+            run_on_schedule(boards)
         except KeyboardInterrupt:
             print("Stopping scraper schedule")
         return
 
     if args.all:
-        run_all()
+        run_all(boards)
         return
 
     if args.stats:
