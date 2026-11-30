@@ -13,6 +13,9 @@ from app.services.job_alerts import enqueue_job_alerts
 
 
 MAX_SNAPSHOT_FUTURE_SKEW = timedelta(minutes=5)
+# A multi-row upsert binds every field for every row. Leave room for the
+# conflict-update parameters under the database driver's statement limit.
+SYNC_BATCH_SIZE = 500
 
 
 async def acquire_database_lock(db: AsyncSession, lock_key: str) -> None:
@@ -35,28 +38,29 @@ def normalize_database_datetime(value: datetime) -> datetime:
 
 
 async def apply_jobs(payload: JobSyncRequest, state: JobSyncState, db: AsyncSession) -> JobSyncResult:
-    external_ids = [job.external_id for job in payload.jobs]
-    if external_ids:
-        existing_jobs_stmt = select(Job).where(
-            Job.source == payload.source,
-            Job.source_scope == payload.source_scope,
-            Job.external_id.in_(external_ids),
-        )
-        existing_jobs = {
-            job.external_id: job for job in (await db.execute(existing_jobs_stmt)).scalars().all()
-        }
-    else:
-        existing_jobs = {}
-    new_external_ids = set(external_ids) - existing_jobs.keys()
+    scope = (Job.source == payload.source, Job.source_scope == payload.source_scope)
+    incoming_ids = {job.external_id for job in payload.jobs}
+    insert = postgresql_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
     now = datetime.now(timezone.utc)
     content_fields = set(JobCreate.model_fields) - {
         "source", "source_scope", "external_id", "is_active",
     }
-    changed_external_ids = []
+    created = 0
+    updated_count = 0
+    alert_job_ids = []
 
-    if payload.jobs:
+    for offset in range(0, len(payload.jobs), SYNC_BATCH_SIZE):
+        batch = payload.jobs[offset:offset + SYNC_BATCH_SIZE]
+        batch_ids = {item.external_id for item in batch}
+        existing_jobs = {
+            job.external_id: job for job in await db.scalars(
+                select(Job).where(*scope, Job.external_id.in_(batch_ids))
+            )
+        }
+        new_external_ids = batch_ids - existing_jobs.keys()
+        changed_external_ids = []
         values = []
-        for item in payload.jobs:
+        for item in batch:
             data = item.model_dump()
             if data["posted_at"] is not None:
                 data["posted_at"] = normalize_database_datetime(data["posted_at"]).astimezone(timezone.utc)
@@ -72,11 +76,7 @@ async def apply_jobs(payload: JobSyncRequest, state: JobSyncState, db: AsyncSess
             data.update(is_active=True, last_seen_at=now, updated_at=now)
             values.append(data)
 
-        if db.get_bind().dialect.name == "postgresql":
-            insert_stmt = postgresql_insert(Job).values(values)
-        else:
-            insert_stmt = sqlite_insert(Job).values(values)
-
+        insert_stmt = insert(Job).values(values)
         excluded = insert_stmt.excluded
         update_fields = {
             field: getattr(excluded, field)
@@ -100,27 +100,26 @@ async def apply_jobs(payload: JobSyncRequest, state: JobSyncState, db: AsyncSess
         # quarantined attempts may already have created a state row.
         if new_external_ids and state.latest_snapshot_at is not None:
             written = await db.execute(stmt.returning(Job.id, Job.external_id))
-            await enqueue_job_alerts(db, [job_id for job_id, external_id in written if external_id in new_external_ids])
+            alert_job_ids.extend(job_id for job_id, external_id in written if external_id in new_external_ids)
         else:
             await db.execute(stmt)
+        created += len(new_external_ids)
+        updated_count += len(changed_external_ids)
 
-    created = len(new_external_ids)
-    updated_count = len(changed_external_ids)
-
-    stale_stmt = select(Job).where(
-        Job.source == payload.source,
-        Job.source_scope == payload.source_scope,
-        Job.is_active.is_(True),
+    # Compare against the full snapshot only after all upserts succeed.
+    active_jobs = await db.execute(
+        select(Job.id, Job.external_id).where(*scope, Job.is_active.is_(True))
     )
-    if external_ids:
-        stale_stmt = stale_stmt.where(Job.external_id.not_in(external_ids))
-    stale_ids = (await db.execute(stale_stmt.with_only_columns(Job.id))).scalars().all()
-    if stale_ids:
+    stale_ids = [job_id for job_id, external_id in active_jobs if external_id not in incoming_ids]
+    for offset in range(0, len(stale_ids), SYNC_BATCH_SIZE):
         await db.execute(
             update(Job)
-            .where(Job.id.in_(stale_ids))
+            .where(Job.id.in_(stale_ids[offset:offset + SYNC_BATCH_SIZE]))
             .values(is_active=False, updated_at=now)
         )
+
+    for offset in range(0, len(alert_job_ids), SYNC_BATCH_SIZE):
+        await enqueue_job_alerts(db, alert_job_ids[offset:offset + SYNC_BATCH_SIZE])
 
     return JobSyncResult(created=created, updated=updated_count, deactivated=len(stale_ids))
 

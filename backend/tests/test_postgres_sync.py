@@ -11,11 +11,19 @@ from alembic import command
 from alembic.config import Config
 from fastapi import HTTPException
 from sqlalchemy import func, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.models.job import Job, JobSnapshot
+from app.api.routes.saved_searches import filters_key
+from app.core.config import settings
+from app.models.job import Job, JobSnapshot, JobSyncState
+from app.models.job_alert import JobAlert
+from app.models.saved_search import SavedSearch
+from app.models.user import User
 from app.schemas.job import JobSyncRequest
+from app.services.job_alerts import send_next_job_alert
 from app.services.job_sync import acquire_sync_lock, approve_snapshot, sync_snapshot
+from test_core_flows import job_payload
 from test_snapshot_integrity import request
 from test_sync_changes import sync_clock  # noqa: F401
 
@@ -61,6 +69,92 @@ async def pg_db():
 async def apply(factory, payload):
     async with factory() as db:
         return await sync_snapshot(JobSyncRequest.model_validate(payload), db)
+
+
+@pytest_asyncio.fixture
+async def bulk_sync_factory(pg_db, sync_clock, monkeypatch):
+    factory, _ = pg_db
+    monkeypatch.setattr(settings, "smtp_from_email", "alerts@example.test")
+    async with factory.begin() as db:
+        user = User(email="bulk-alerts@example.test", email_verified_at=sync_clock.current)
+        db.add(user)
+        await db.flush()
+        filters = {"title": "Alert Engineer"}
+        db.add(SavedSearch(user_id=user.id, name="Bulk alerts", filters=filters, filters_key=filters_key(filters)))
+    return factory
+
+
+async def test_postgres_2000_jobs_sync_and_retry_send_each_match_once(bulk_sync_factory, sync_clock):
+    factory = bulk_sync_factory
+    baseline = await apply(factory, request(sync_clock, [0, 1, 2000]))
+    assert baseline.created == 3
+    sync_clock.current += timedelta(hours=1)
+    jobs = [job_payload(str(i)) for i in range(2000)]
+    jobs[0]["title"] = "Senior Software Engineer"
+    jobs[2]["title"] = "Alert Engineer"
+    jobs[-1]["title"] = "Senior Alert Engineer"
+    payload = request(sync_clock, [], jobs=jobs)
+    result = await apply(factory, payload)
+    assert result.status == "applied"
+    assert (result.created, result.updated, result.deactivated) == (1998, 1, 1)
+    assert await apply(factory, payload) == result
+
+    sync_clock.current += timedelta(hours=1)
+    repeat = await apply(factory, request(sync_clock, [], jobs=jobs))
+    assert (repeat.created, repeat.updated, repeat.deactivated) == (0, 0, 0)
+
+    delivered = []
+
+    async def send(message):
+        delivered.append(message)
+
+    async with factory() as db:
+        assert await send_next_job_alert(db, send)
+        assert await send_next_job_alert(db, send)
+        assert not await send_next_job_alert(db, send)
+        active_ids = set(await db.scalars(select(Job.external_id).where(Job.is_active.is_(True))))
+        assert active_ids == {str(i) for i in range(2000)}
+        alerts = (await db.execute(select(Job.external_id, JobAlert.status, JobAlert.attempts).join(JobAlert))).all()
+        assert set(alerts) == {("2", "sent", 1), ("1999", "sent", 1)}
+    assert len(delivered) == 2
+
+
+async def test_postgres_large_sync_rolls_back_after_a_later_batch_fails(bulk_sync_factory, sync_clock):
+    factory = bulk_sync_factory
+    baseline_at = sync_clock.current
+    baseline = await apply(factory, request(sync_clock, [0, 1, 2000]))
+    async with factory.begin() as db:
+        await db.execute(text(
+            "ALTER TABLE jobs ADD CONSTRAINT test_block_job CHECK (title <> 'Blocked Alert Engineer')"
+        ))
+
+    sync_clock.current += timedelta(hours=1)
+    jobs = [job_payload(str(i)) for i in range(2000)]
+    jobs[0]["title"] = "Senior Software Engineer"
+    jobs[2]["title"] = "Alert Engineer"
+    jobs[-1]["title"] = "Blocked Alert Engineer"
+    payload = request(sync_clock, [], jobs=jobs)
+    with pytest.raises(IntegrityError, match="test_block_job"):
+        await apply(factory, payload)
+
+    async with factory.begin() as db:
+        rows = (await db.scalars(select(Job))).all()
+        assert {job.external_id for job in rows} == {"0", "1", "2000"}
+        assert all(job.is_active and job.title == "Software Engineer" for job in rows)
+        assert all(job.last_seen_at == job.updated_at == baseline_at for job in rows)
+        assert await db.scalar(select(func.count()).select_from(JobAlert)) == 0
+        assert list(await db.scalars(select(JobSnapshot.id))) == [baseline.snapshot_id]
+        state = await db.get(JobSyncState, ("test", "acme"))
+        assert state.latest_snapshot_at == state.latest_observed_at == baseline_at
+        assert state.baseline_count == 3
+        await db.execute(text("ALTER TABLE jobs DROP CONSTRAINT test_block_job"))
+
+    retry = await apply(factory, payload)
+    assert retry.status == "applied"
+    assert retry.snapshot_id == payload["fetch_id"]
+    assert (retry.created, retry.updated, retry.deactivated) == (1998, 1, 1)
+    async with factory() as db:
+        assert await db.scalar(select(func.count()).select_from(JobAlert)) == 2
 
 
 async def test_postgres_concurrent_retries_are_idempotent_and_scope_lock_blocks(pg_db, sync_clock):
