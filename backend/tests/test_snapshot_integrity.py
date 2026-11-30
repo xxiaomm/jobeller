@@ -102,7 +102,7 @@ async def test_different_ids_and_expired_candidates_restart_confirmation(client,
     await submit(client, request(sync_clock, range(3, 6)), "quarantined")
 
 
-async def test_replay_equal_timestamps_and_forged_future_do_not_confirm(client, sync_clock):
+async def test_replay_and_equal_timestamps_do_not_confirm(client, sync_clock):
     await submit(client, request(sync_clock, range(100)))
     sync_clock.current += timedelta(minutes=1)
     first = request(sync_clock, range(3))
@@ -120,8 +120,51 @@ async def test_server_interval_cannot_be_bypassed_by_fetch_timestamps(client, sy
     await submit(client, request(sync_clock, range(100)))
     sync_clock.current += timedelta(minutes=1)
     await submit(client, request(sync_clock, range(3)), "quarantined")
-    future = sync_clock.current + timedelta(hours=1)
+    # The fetch times span an hour at the allowed skew boundary, but the
+    # server has only seen 55 minutes pass since the first candidate.
+    sync_clock.current += timedelta(minutes=55)
+    future = sync_clock.current + timedelta(minutes=5)
     await submit(client, request(sync_clock, range(3), snapshot_at=future.isoformat()), "quarantined")
+
+
+@pytest.mark.parametrize("snapshot_complete", [True, False])
+async def test_future_snapshot_preserves_sync_state_and_next_snapshot_applies(
+    client, sync_clock, snapshot_complete,
+):
+    await submit(client, request(sync_clock, range(10)))
+    sync_clock.current += timedelta(minutes=1)
+    await submit(client, request(sync_clock, range(3)), "quarantined")
+    state_key = ("test", "acme")
+    state_fields = (
+        "latest_observed_at", "latest_snapshot_at", "baseline_count", "candidate_id",
+        "candidate_first_seen_at", "candidate_first_snapshot_at",
+    )
+    async with db_context() as db:
+        state = await db.get(JobSyncState, state_key)
+        before = {field: getattr(state, field) for field in state_fields}
+
+    future = request(
+        sync_clock, range(12), snapshot_complete=snapshot_complete,
+        snapshot_at=(sync_clock.current + timedelta(minutes=5, seconds=1)).isoformat(),
+    )
+    response = await client.post("/api/jobs/sync", json=future, headers=SERVICE_HEADERS)
+    assert response.status_code == 422
+    assert "ahead of server time" in response.json()["detail"]
+    async with db_context() as db:
+        state = await db.get(JobSyncState, state_key)
+        assert {field: getattr(state, field) for field in state_fields} == before
+        assert await db.get(JobSnapshot, future["fetch_id"]) is None
+        candidate = await db.get(JobSnapshot, state.candidate_id)
+        assert candidate.status == "quarantined"
+    assert (await client.get("/api/jobs")).json()["total"] == 10
+
+    # This valid fetch is newer than the last observation but earlier than
+    # the rejected timestamp. It must still insert a new job.
+    sync_clock.current += timedelta(minutes=1)
+    applied = await submit(client, request(sync_clock, range(11)))
+    assert applied["created"] == 1
+    jobs = (await client.get("/api/jobs")).json()["items"]
+    assert {job["external_id"] for job in jobs} == {str(i) for i in range(11)}
 
 
 async def test_manual_approval_is_audited_and_only_current_candidate_is_allowed(client, sync_clock):

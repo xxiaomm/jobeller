@@ -53,26 +53,27 @@ async def test_alerts_only_for_new_applied_matches_and_deduplicate_overlapping_s
     await save_search(client, other, "Completely different", title="Designer")
 
     new = job_payload("new", title="Backend Engineer")
-    rejected_first = {**snapshot(old, minutes=-1), "snapshot_complete": False, "scrape_error": "upstream timeout"}
+    # Use a historical timeline to model successive fetches without future clock skew.
+    rejected_first = {**snapshot(old, minutes=-9), "snapshot_complete": False, "scrape_error": "upstream timeout"}
     assert (await submit(client, rejected_first))["status"] == "rejected"
-    assert (await submit(client, snapshot(old)))["created"] == 1
-    quarantine = snapshot(new, minutes=1)
+    assert (await submit(client, snapshot(old, minutes=-8)))["created"] == 1
+    quarantine = snapshot(new, minutes=-7)
     assert (await submit(client, quarantine))["status"] == "quarantined"
-    incomplete = {**snapshot(old, new, minutes=2), "snapshot_complete": False, "scrape_error": "upstream timeout"}
+    incomplete = {**snapshot(old, new, minutes=-6), "snapshot_complete": False, "scrape_error": "upstream timeout"}
     assert (await submit(client, incomplete))["status"] == "rejected"
     items = (await client.get("/api/jobs")).json()["items"]
     assert [item["external_id"] for item in items] == ["old"]
     async for db in app.dependency_overrides[get_db]():
         assert await db.scalar(select(func.count()).select_from(JobAlert)) == 0
 
-    accepted = snapshot(old, new, minutes=3)
+    accepted = snapshot(old, new, minutes=-5)
     assert (await submit(client, accepted))["created"] == 1
     assert (await submit(client, accepted))["created"] == 1
-    assert (await submit(client, snapshot(old, new, minutes=4)))["created"] == 0
+    assert (await submit(client, snapshot(old, new, minutes=-4)))["created"] == 0
     updated = {**old, "title": "Senior Backend Engineer"}
-    assert (await submit(client, snapshot(updated, new, minutes=5)))["updated"] == 1
-    assert (await submit(client, snapshot(new, minutes=6)))["deactivated"] == 1
-    assert (await submit(client, snapshot(updated, new, minutes=7)))["created"] == 0
+    assert (await submit(client, snapshot(updated, new, minutes=-3)))["updated"] == 1
+    assert (await submit(client, snapshot(new, minutes=-2)))["deactivated"] == 1
+    assert (await submit(client, snapshot(updated, new, minutes=-1)))["created"] == 0
 
     emails: list[EmailMessage] = []
 

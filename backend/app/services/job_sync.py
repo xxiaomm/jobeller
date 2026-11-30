@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
 from sqlalchemy import case, func, select, update
@@ -10,6 +10,9 @@ from app.core.config import settings
 from app.models.job import Job, JobSnapshot, JobSyncState
 from app.schemas.job import JobCreate, JobSyncRequest, JobSyncResult
 from app.services.job_alerts import enqueue_job_alerts
+
+
+MAX_SNAPSHOT_FUTURE_SKEW = timedelta(minutes=5)
 
 
 async def acquire_database_lock(db: AsyncSession, lock_key: str) -> None:
@@ -160,6 +163,10 @@ async def sync_snapshot(payload: JobSyncRequest, db: AsyncSession) -> JobSyncRes
                 raise HTTPException(409, "fetch_id was already used for a different snapshot")
         return JobSyncResult(**previous.result)
 
+    now = datetime.now(timezone.utc)
+    if payload.snapshot_at - now > MAX_SNAPSHOT_FUTURE_SKEW:
+        raise HTTPException(422, "snapshot_at is more than 5 minutes ahead of server time")
+
     state = await db.get(JobSyncState, (payload.source, payload.source_scope))
     if state is None:
         state = JobSyncState(source=payload.source, source_scope=payload.source_scope)
@@ -168,7 +175,6 @@ async def sync_snapshot(payload: JobSyncRequest, db: AsyncSession) -> JobSyncRes
         if latest is not None and payload.snapshot_at < normalize_database_datetime(latest):
             raise HTTPException(409, "Snapshot is older than the latest observed snapshot for this source scope")
 
-    now = datetime.now(timezone.utc)
     record = JobSnapshot(
         id=snapshot_id, source=payload.source, source_scope=payload.source_scope,
         snapshot_at=payload.snapshot_at, received_at=now, payload=serialized,
