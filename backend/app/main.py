@@ -7,12 +7,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api.routes import auth, company_options, favorites, health, job_alerts, jobs, saved_searches
-from app.core.access_log import VERIFICATION_API_PATH, VerificationAccessLogFilter
+from app.core.access_log import VERIFICATION_API_PATH, SensitiveAccessLogFilter
 from app.core.config import settings
 from app.schemas.auth import PASSWORD_REQUIREMENTS
 
 app = FastAPI(title="Jobell API")
-logging.getLogger("uvicorn.access").addFilter(VerificationAccessLogFilter())
+logging.getLogger("uvicorn.access").addFilter(SensitiveAccessLogFilter())
 
 
 @app.exception_handler(RequestValidationError)

@@ -437,8 +437,9 @@ lead to another delivery attempt. Retries reuse the same `Message-ID`.
 The email link opens a confirmation page that pauses the matching searches when
 confirmed. An HTTPS backend also enables the email client's one-click POST flow.
 Configure the SMTP relay to DKIM-sign both unsubscribe headers for clients that
-require it. Exclude or redact `/api/job-alerts/unsubscribe/` paths in access logs
-because these URLs contain signed capabilities. [RFC 8058](https://www.rfc-editor.org/rfc/rfc8058.html#section-4)
+require it. Uvicorn redacts the credential and query string for
+`/api/job-alerts/unsubscribe/` requests. Configure any reverse proxy, CDN, or APM
+that logs request URLs to redact or omit these request targets as well. [RFC 8058](https://www.rfc-editor.org/rfc/rfc8058.html#section-4)
 
 Poll `GET /health/job-alerts` from the deployment's monitor with the scraper
 service bearer key. The response includes the worker heartbeat, queue counts and

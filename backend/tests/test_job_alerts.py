@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
+import logging
 import smtplib
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import pytest
@@ -231,6 +233,35 @@ async def test_invalid_saved_search_fails_one_alert_and_next_alert_sends(
         assert sent == ["New job match: Product Designer at Acme"]
 
 
+@pytest.mark.parametrize(("method", "status", "valid", "prefix", "suffix"), [
+    ("GET", 200, True, "", ""),
+    ("POST", 200, True, "", ""),
+    ("GET", 404, False, "", ""),
+    ("POST", 404, False, "", ""),
+    ("POST", 422, True, "", ""),
+    ("GET", 307, True, "/prefix", "/?token=private-query"),
+])
+def test_unsubscribe_access_logs_redact_credentials(caplog, monkeypatch, method, status, valid, prefix, suffix):
+    logger = logging.getLogger("uvicorn.access")
+    caplog.set_level(logging.INFO, logger=logger.name)
+    # Alembic's logging configuration can disable existing loggers in this process.
+    monkeypatch.setattr(logger, "disabled", False)
+    monkeypatch.setattr(logger, "propagate", False)
+    alert_id = uuid4().hex
+    token = unsubscribe_token(alert_id) if valid else f"{alert_id}.{'0' * 64}"
+    route = f"{prefix}/api/job-alerts/unsubscribe/"
+    logger.addHandler(caplog.handler)
+    try:
+        logger.info('%s - "%s %s HTTP/%s" %d', "127.0.0.1:1234", method, f"{route}{token}{suffix}", "1.1", status)
+    finally:
+        logger.removeHandler(caplog.handler)
+
+    assert f'"{method} {route}[redacted] HTTP/1.1" {status}' in caplog.text
+    assert alert_id not in caplog.text
+    assert token not in caplog.text
+    assert "private-query" not in caplog.text
+
+
 async def test_unsubscribe_get_is_safe_and_post_pauses_only_matching_searches(
     client, email_sender, configure_alert_mail,
 ):
@@ -244,8 +275,10 @@ async def test_unsubscribe_get_is_safe_and_post_pauses_only_matching_searches(
     await submit(client, snapshot(job_payload("sent", title="Backend Engineer"),
                                   job_payload("queued", title="Backend Engineer"), minutes=1))
 
+    emails = []
+
     async def deliver(email):
-        assert email["List-Unsubscribe"]
+        emails.append(email)
 
     async for db in app.dependency_overrides[get_db]():
         # Make the first job's email deterministic even if both were queued in the same second.
@@ -253,14 +286,19 @@ async def test_unsubscribe_get_is_safe_and_post_pauses_only_matching_searches(
             next_attempt_at=datetime.now(timezone.utc) + timedelta(minutes=1)))
         await db.commit()
         assert await send_next_job_alert(db, deliver)
-        sent = await db.scalar(select(JobAlert).where(JobAlert.status == "sent"))
-        unsubscribe = f"/api/job-alerts/unsubscribe/{unsubscribe_token(sent.id)}"
+
+    assert len(emails) == 1
+    link = urlsplit(str(emails[0]["List-Unsubscribe"]).removeprefix("<").removesuffix(">"))
+    assert (link.scheme, link.netloc) == ("https", "api.example.test")
+    unsubscribe = link.path
+    assert str(emails[0]["List-Unsubscribe-Post"]) == "List-Unsubscribe=One-Click"
 
     assert (await client.get(unsubscribe)).status_code == 200
     searches = (await client.get("/api/saved-searches", headers=auth)).json()
     assert all(search["is_enabled"] for search in searches)
     assert (await client.post(unsubscribe)).status_code == 422
     invalid = f"/api/job-alerts/unsubscribe/{uuid4().hex}.{'0' * 64}"
+    assert (await client.get(invalid)).status_code == 404
     assert (await client.post(invalid, data={"List-Unsubscribe": "One-Click"})).status_code == 404
     response = await client.post(unsubscribe, files={"List-Unsubscribe": (None, "One-Click")})
     assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
