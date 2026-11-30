@@ -21,7 +21,7 @@ class SavedSearchFilters(SearchTerms):
 
     @model_validator(mode="after")
     def require_term(self) -> "SavedSearchFilters":
-        if not (self.title or self.company or self.location):
+        if not (self.title or self.company or self.companies or self.location):
             raise ValueError("Add a title, company, or location to save this search")
         return self
 

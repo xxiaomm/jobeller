@@ -1,14 +1,19 @@
 from datetime import datetime
-from typing import Optional
+from typing import Annotated, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints, field_validator
 
 from app.schemas.job import validate_database_text
+
+
+CompanyName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255),
+                        AfterValidator(validate_database_text)]
 
 
 class SearchTerms(BaseModel):
     title: Optional[str] = None
     company: Optional[str] = None
+    companies: Optional[list[CompanyName]] = Field(default=None, max_length=20)
     location: Optional[str] = None
 
     @field_validator("title", "company", "location", mode="before")
@@ -17,6 +22,15 @@ class SearchTerms(BaseModel):
         if isinstance(value, str):
             return validate_database_text(value).strip() or None
         return value
+
+
+    @field_validator("companies")
+    @classmethod
+    def normalize_companies(cls, value: Optional[list[str]]) -> Optional[list[str]]:
+        if not value:
+            return None
+        by_name = {name.lower(): name for name in value}
+        return [by_name[key] for key in sorted(by_name)]
 
 
 class JobFilters(SearchTerms):

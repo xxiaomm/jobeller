@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useEffectEvent, useId, useState, type FormEvent } from "react";
 
+import { CompanyFilter } from "@/components/company-filter";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -142,6 +143,11 @@ function SavedSearchCard({ search, token, onUpdate, onDelete }: {
                 <dd>{search.filters[key]}</dd>
               </div>
             ))}
+            {!!search.filters.companies?.length && (
+              <div className="min-w-0 [overflow-wrap:anywhere]">
+                <dt className="text-neutral-600">Companies</dt><dd>{search.filters.companies.join(", ")}</dd>
+              </div>
+            )}
           </dl>
           <div className="flex flex-wrap items-center gap-2">
             <Link href={matches} className="mr-2 text-sm font-medium underline">View matches</Link>
@@ -196,16 +202,19 @@ function EditSearchForm({ search, isPending, onCancel, onSave }: {
           <Label htmlFor={`${id}-name`}>Search name</Label>
           <Input id={`${id}-name`} value={name} required autoFocus maxLength={100} onChange={(event) => setName(event.target.value)} />
         </div>
-        {FILTER_FIELDS.map(({ key, label }) => (
+        {FILTER_FIELDS.filter(({ key }) => key !== "company" || filters.company !== undefined).map(({ key, label }) => (
           <div key={key} className="flex flex-col gap-1">
             <Label htmlFor={`${id}-${key}`}>{label}</Label>
             <Input id={`${id}-${key}`} value={filters[key] ?? ""} maxLength={255}
               onChange={(event) => setFilters({ ...filters, [key]: event.target.value })} />
           </div>
         ))}
+        <CompanyFilter selected={filters.companies ?? []} onChange={(companies) => setFilters((previous) => ({
+          ...previous, companies, company: undefined,
+        }))} />
       </div>
       <div className="flex flex-wrap gap-2">
-        <Button type="submit" className="w-auto" disabled={isPending || !name.trim() || !Object.values(filters).some((value) => value.trim())}>
+        <Button type="submit" className="w-auto" disabled={isPending || !name.trim() || (!filters.companies?.length && ![filters.title, filters.company, filters.location].some((value) => value?.trim()))}>
           {isPending ? "Saving…" : "Save changes"}
         </Button>
         <Button type="button" variant="outline" className="w-auto" disabled={isPending} onClick={onCancel}>Cancel</Button>

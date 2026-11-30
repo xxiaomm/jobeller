@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 
+import { CompanyFilter } from "@/components/company-filter";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -39,7 +40,7 @@ export function JobFilters({
 }) {
   const [draft, setDraft] = useState<JobFilters>(initialFilters);
 
-  const set = (key: keyof JobFilters) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
+  const set = (key: Exclude<keyof JobFilters, "companies">) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     setDraft((prev) => ({ ...prev, [key]: e.target.value }));
   };
 
@@ -53,9 +54,15 @@ export function JobFilters({
       <Field label="Title">
         <Input value={draft.title ?? ""} onChange={set("title")} placeholder="e.g. Engineer" />
       </Field>
-      <Field label="Company">
-        <Input value={draft.company ?? ""} onChange={set("company")} placeholder="e.g. Airbnb" />
-      </Field>
+      <CompanyFilter selected={draft.companies ?? []} onChange={(companies) => setDraft((previous) => ({
+        ...previous, companies, company: undefined,
+      }))} />
+      {draft.company && (
+        <Button type="button" variant="outline" className="w-auto" aria-label={`Remove company filter: ${draft.company}`}
+          onClick={() => setDraft((previous) => ({ ...previous, company: undefined }))}>
+          Company: {draft.company} ×
+        </Button>
+      )}
       <Field label="Location">
         <Input value={draft.location ?? ""} onChange={set("location")} placeholder="e.g. Remote" />
       </Field>

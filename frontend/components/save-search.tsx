@@ -11,23 +11,23 @@ import { useAuth } from "@/lib/auth-context";
 
 export function SaveSearch({ filters }: { filters: JobFilters }) {
   const { user, token, isLoading } = useAuth();
-  const { title, company, location, ...otherFilters } = filters;
+  const { title, company, companies, location, ...otherFilters } = filters;
 
   if (isLoading) return null;
   if (Object.values(otherFilters).some(Boolean)) {
     return <p className="text-sm text-neutral-600">To save this search, apply only title, company, and location filters.</p>;
   }
-  if (![title, company, location].some((value) => value?.trim())) return null;
+  if (!companies?.length && ![title, company, location].some((value) => value?.trim())) return null;
   if (!user || !token) {
     return <Link href="/login" className="self-start text-sm font-medium underline">Log in to save this search</Link>;
   }
 
-  return <SaveSearchForm key={user.id} filters={{ title, company, location }} token={token} />;
+  return <SaveSearchForm key={user.id} filters={{ title, company, companies, location }} token={token} />;
 }
 
 function SaveSearchForm({ filters, token }: { filters: SavedSearchFilters; token: string }) {
   const id = useId();
-  const [name, setName] = useState(() => Object.values(filters).filter(Boolean).join(" · ").slice(0, 100));
+  const [name, setName] = useState(() => [filters.title, filters.company, filters.companies?.join(", "), filters.location].filter(Boolean).join(" · ").slice(0, 100));
   const [isOpen, setIsOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isSaved, setIsSaved] = useState(false);

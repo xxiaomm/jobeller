@@ -36,6 +36,7 @@ describe("job list URL state", () => {
     const filters: JobFilters = {
       title: "Backend Engineer",
       company: "Acme",
+      companies: ["Airbnb", "Stripe & Co"],
       location: "Remote",
       level: "Senior",
       education: "Bachelor's",
@@ -47,6 +48,7 @@ describe("job list URL state", () => {
 
     const query = filtersToSearchParams(filters);
 
+    expect(query.getAll("companies")).toEqual(["Airbnb", "Stripe & Co"]);
     expect(filtersFromSearchParams(query)).toEqual(filters);
   });
 

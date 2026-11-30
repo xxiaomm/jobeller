@@ -35,6 +35,7 @@ export type Job = {
 export type JobFilters = {
   title?: string;
   company?: string;
+  companies?: string[];
   location?: string;
   level?: string;
   education?: string;
@@ -93,7 +94,7 @@ export async function startGoogleLink(token: string): Promise<string> {
   return data.authorization_url;
 }
 
-const FILTER_PARAM_NAMES: Record<keyof JobFilters, string> = {
+const FILTER_PARAM_NAMES: Record<Exclude<keyof JobFilters, "companies">, string> = {
   title: "title",
   company: "company",
   location: "location",
@@ -107,17 +108,20 @@ const FILTER_PARAM_NAMES: Record<keyof JobFilters, string> = {
 
 export function filtersToSearchParams(filters: JobFilters): URLSearchParams {
   const query = new URLSearchParams();
-  for (const key of Object.keys(FILTER_PARAM_NAMES) as (keyof JobFilters)[]) {
+  for (const key of Object.keys(FILTER_PARAM_NAMES) as (keyof typeof FILTER_PARAM_NAMES)[]) {
     const value = filters[key];
     if (value) query.set(FILTER_PARAM_NAMES[key], value);
   }
+  for (const company of filters.companies ?? []) query.append("companies", company);
   return query;
 }
 
 export function filtersFromSearchParams(searchParams: URLSearchParams): JobFilters {
+  const companies = searchParams.getAll("companies").map((name) => name.trim()).filter(Boolean);
   return {
     title: searchParams.get("title") ?? undefined,
     company: searchParams.get("company") ?? undefined,
+    companies: companies.length ? companies : undefined,
     location: searchParams.get("location") ?? undefined,
     level: searchParams.get("level") ?? undefined,
     education: searchParams.get("education") ?? undefined,
@@ -150,6 +154,14 @@ export async function fetchJob(id: string | number): Promise<Job> {
   return response.json();
 }
 
+export type CompanyOption = { name: string; open_jobs: number };
+
+export async function fetchCompanyOptions(query: string, signal?: AbortSignal): Promise<CompanyOption[]> {
+  const params = new URLSearchParams({ q: query });
+  const response = await apiFetch(`/api/companies/options?${params}`, { signal });
+  return response.json();
+}
+
 export type FavoriteStatus = {
   job_id: number;
   favorited: boolean;
@@ -169,7 +181,7 @@ export async function removeFavorite(jobId: number, token: string): Promise<void
   await apiFetch(`/api/favorites/${jobId}`, { method: "DELETE", token });
 }
 
-export type SavedSearchFilters = Pick<JobFilters, "title" | "company" | "location">;
+export type SavedSearchFilters = Pick<JobFilters, "title" | "company" | "companies" | "location">;
 
 export type SavedSearch = {
   id: number;

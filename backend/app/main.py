@@ -6,7 +6,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api.routes import auth, favorites, health, job_alerts, jobs, saved_searches
+from app.api.routes import auth, company_options, favorites, health, job_alerts, jobs, saved_searches
 from app.core.access_log import VERIFICATION_API_PATH, VerificationAccessLogFilter
 from app.core.config import settings
 from app.schemas.auth import PASSWORD_REQUIREMENTS
@@ -43,3 +43,4 @@ app.include_router(auth.router)
 app.include_router(favorites.router)
 app.include_router(saved_searches.router)
 app.include_router(job_alerts.router)
+app.include_router(company_options.router)

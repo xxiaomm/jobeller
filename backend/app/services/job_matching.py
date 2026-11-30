@@ -1,3 +1,4 @@
+from sqlalchemy import func
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.models.job import Job
@@ -10,6 +11,8 @@ def job_filter_conditions(filters: JobFilters) -> list[ColumnElement[bool]]:
         conditions.append(Job.title.icontains(filters.title, autoescape=True))
     if filters.company:
         conditions.append(Job.company.icontains(filters.company, autoescape=True))
+    if filters.companies:
+        conditions.append(func.lower(Job.company).in_([name.lower() for name in filters.companies]))
     if filters.location:
         conditions.append(Job.location.icontains(filters.location, autoescape=True))
     if filters.level:
