@@ -552,7 +552,8 @@ refresh/logout ordering, predecessor rejection after grace, and migration round 
   repeated removals, and user isolation.
 - `GET /api/saved-searches` / `POST /api/saved-searches` — list or create the current
   user's searches. Save applied title, company, and location filters from the job
-  board. At least one is required. An identical set of saved filters returns `409`.
+  board. At least one is required. Each account can save up to 20 searches, including
+  paused searches. A duplicate or an attempt to exceed the limit returns `409`.
 - `PATCH /api/saved-searches/{id}` / `DELETE /api/saved-searches/{id}` — rename,
   replace the filters, pause or resume with `is_enabled`, or delete the search.
   Opening a saved search uses the same active-job filters as the job board.

@@ -2,7 +2,7 @@ from hashlib import sha256
 from json import dumps
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
@@ -16,6 +16,7 @@ from app.schemas.saved_search import SavedSearchCreate, SavedSearchRead, SavedSe
 
 router = APIRouter(prefix="/api/saved-searches", tags=["saved searches"])
 DUPLICATE_SEARCH = "You already have a saved search with these filters"
+MAX_SAVED_SEARCHES_PER_USER = 20
 
 
 def filters_key(filters: dict[str, str]) -> str:
@@ -40,6 +41,18 @@ async def create_saved_search(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> SavedSearchRead:
+    # Serialize creates for this account before counting, so requests cannot
+    # claim the same last slot in separate PostgreSQL transactions.
+    await db.execute(select(User.id).where(User.id == user.id).with_for_update())
+    count = await db.scalar(
+        select(func.count()).select_from(SavedSearch).where(SavedSearch.user_id == user.id)
+    )
+    if count >= MAX_SAVED_SEARCHES_PER_USER:
+        raise HTTPException(
+            status_code=409,
+            detail=f"You can save up to {MAX_SAVED_SEARCHES_PER_USER} searches. Delete one to add another.",
+        )
+
     filters = payload.filters.model_dump(exclude_none=True)
     insert = postgresql_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
     stmt = (

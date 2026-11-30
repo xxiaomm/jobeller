@@ -1,6 +1,12 @@
+import asyncio
+
+import pytest
 from httpx import AsyncClient
 
+from app.db.session import get_db
+from app.main import app
 from test_core_flows import SERVICE_HEADERS, create_user, job_payload
+from test_postgres_sync import pg_db  # noqa: F401
 
 
 async def test_saved_search_management_is_scoped_to_its_owner(client: AsyncClient, email_sender):
@@ -75,3 +81,55 @@ async def test_saved_search_round_trips_the_job_board_matching_rules(client: Asy
         assert response.status_code == 422
 
     assert (await client.get(path, headers=headers)).json() == [saved]
+
+
+async def test_saved_search_limit_counts_paused_searches_and_deletion_releases_slot(client, email_sender):
+    path = "/api/saved-searches"
+    token = await create_user(client, email_sender)
+    headers = {"Authorization": f"Bearer {token}"}
+    for index in range(20):
+        result = await client.post(path, headers=headers, json={
+            "name": f"Search {index}", "filters": {"title": f"Role {index}"},
+        })
+        assert result.status_code == 201
+    last_path = f"{path}/{result.json()['id']}"
+    assert (await client.patch(last_path, headers=headers, json={"is_enabled": False})).status_code == 200
+
+    extra = {"name": "Another search", "filters": {"title": "Designer"}}
+    blocked = await client.post(path, headers=headers, json=extra)
+    assert blocked.status_code == 409
+    assert blocked.json()["detail"] == "You can save up to 20 searches. Delete one to add another."
+    assert len((await client.get(path, headers=headers)).json()) == 20
+
+    other_token = await create_user(client, email_sender, "quota-other@example.com")
+    assert (await client.post(path, headers={"Authorization": f"Bearer {other_token}"}, json=extra)).status_code == 201
+
+    assert (await client.delete(last_path, headers=headers)).status_code == 204
+    assert (await client.post(path, headers=headers, json=extra)).status_code == 201
+    assert len((await client.get(path, headers=headers)).json()) == 20
+
+
+@pytest.mark.postgres
+async def test_postgres_concurrent_saved_search_creates_share_last_slot(client, email_sender, pg_db, monkeypatch):
+    factory, _ = pg_db
+
+    async def database():
+        async with factory() as db:
+            yield db
+
+    monkeypatch.setitem(app.dependency_overrides, get_db, database)
+    token = await create_user(client, email_sender)
+    headers = {"Authorization": f"Bearer {token}"}
+    path = "/api/saved-searches"
+
+    async def add_search(index):
+        return await client.post(path, headers=headers, json={
+            "name": f"Search {index}", "filters": {"title": f"Role {index}"},
+        })
+
+    for index in range(19):
+        assert (await add_search(index)).status_code == 201
+
+    responses = await asyncio.gather(*(add_search(index) for index in range(19, 23)))
+    assert sorted(response.status_code for response in responses) == [201, 409, 409, 409]
+    assert len((await client.get(path, headers=headers)).json()) == 20
