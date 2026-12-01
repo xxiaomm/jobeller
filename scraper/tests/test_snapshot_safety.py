@@ -22,11 +22,25 @@ class SnapshotSafetyTests(unittest.TestCase):
     def response(self, data, status=200):
         return httpx.Response(status, json=data, request=httpx.Request("GET", "https://example.com"))
 
-    def test_default_empty_snapshot_reports_only_failure(self):
-        with patch.object(greenhouse, "fetch_board_jobs", return_value=greenhouse.FetchedJobs([], 200, "a" * 64)), patch.object(main.httpx, "post") as post:
-            with self.assertRaisesRegex(ValueError, "Empty snapshot blocked"):
+    def test_default_empty_snapshot_sends_complete_evidence_for_confirmation(self):
+        from hashlib import sha256
+
+        upstream = self.response({"jobs": [], "meta": {"total": 0}})
+        result = {"status": "quarantined", "snapshot_id": "pending", "reason": "Empty snapshot"}
+        with patch.object(main.httpx, "get", return_value=upstream), patch.object(
+            main.httpx, "post", return_value=self.response(result)
+        ) as post:
+            with self.assertRaisesRegex(ValueError, "pending quarantined: Empty snapshot"):
                 main.run("board", "Company")
-            self.assert_failure_only(post)
+            post.assert_called_once()
+            payload = post.call_args.kwargs["json"]
+            self.assertEqual(payload["jobs"], [])
+            self.assertIs(payload["allow_empty_snapshot"], False)
+            self.assertIs(payload["snapshot_complete"], True)
+            self.assertEqual(payload["raw_count"], 0)
+            self.assertEqual(payload["http_status"], 200)
+            self.assertEqual(payload["response_hash"], sha256(upstream.content).hexdigest())
+            self.assertNotIn("scrape_error", payload)
 
     def test_confirmed_empty_snapshot_is_forwarded_with_scope_and_credentials(self):
         result = {"status": "applied", "created": 0, "updated": 0, "deactivated": 3}
@@ -152,15 +166,16 @@ class SnapshotSafetyTests(unittest.TestCase):
                 main.main()
             self.assertEqual(error.exception.code, 1)
 
-    def test_empty_snapshot_failure_is_recorded_in_stats(self):
+    def test_empty_snapshot_waiting_for_confirmation_is_recorded_in_stats(self):
+        result = {"status": "quarantined", "snapshot_id": "pending", "reason": "Empty snapshot; awaiting independent confirmation"}
         with patch.object(greenhouse, "fetch_board_jobs", return_value=greenhouse.FetchedJobs([], 200, "a" * 64)), patch.object(main, "save_run_stats", return_value="stats.json"), patch.object(
-            main.httpx, "post"
+            main.httpx, "post", return_value=self.response(result)
         ) as post:
             stats = main.run_companies([Board("greenhouse", "board", "Company")])
             self.assertEqual(stats.companies_failed, 1)
             self.assertFalse(stats.companies[0].success)
-            self.assertIn("Empty snapshot blocked", stats.companies[0].error)
-            self.assert_failure_only(post)
+            self.assertIn("awaiting independent confirmation", stats.companies[0].error)
+            post.assert_called_once()
 
     def test_batch_cannot_enable_empty_override(self):
         with self.assertRaises(ValueError):

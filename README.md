@@ -322,15 +322,21 @@ updated backend suppresses new-board alerts during the first accepted sync.
    count as changes. Newly inserted jobs count as `created`, and missing active jobs
    count as `deactivated`. A new fetch of identical job content reports zero updates.
 
-   Nonempty snapshots also have integrity protection. A count drop of **more than
+   Nonempty snapshots have integrity protection. A count drop of **more than
    50%**, or disappearance of more than 50% of the currently active job IDs, isolates
    the entire snapshot (`status: quarantined`) without changing jobs or lowering
    the accepted baseline. A second independent complete fetch with the same ID set
    can apply it after at least one hour (both fetch and backend arrival times).
    Retries and equal fetch timestamps do not count. Different ID sets, a reported
    scrape failure, or recovery restart/cancel confirmation; pending evidence expires
-   after three confirmation intervals. Empty snapshots still require the explicit
-   manual flag described below and are never automatically confirmed.
+   after three confirmation intervals.
+
+   A complete empty snapshot is quarantined when it would close existing jobs or
+   establish the baseline for a new or re-enabled board. A second independent
+   complete empty fetch applies it only after one confirmation interval has
+   elapsed in both fetch time and backend arrival time. A failed fetch or any
+   nonempty result resets the empty confirmation sequence. A board already
+   confirmed empty can continue to sync empty snapshots normally.
 
    Each fetch submits a fresh UUID `fetch_id`, `snapshot_complete`, `raw_count`,
    `http_status`, and SHA-256 `response_hash` of the upstream response. Greenhouse
@@ -362,11 +368,9 @@ updated backend suppresses new-board alerts during the first accepted sync.
    reference for detecting a partial first fetch. Stored snapshots include submitted
    job payloads and fetch metadata; raw response bodies are not retained.
 
-   Empty snapshots are blocked by default and recorded as failed scrapes, leaving
-   existing jobs unchanged. HTTP errors, invalid JSON, malformed response structures,
-   and invalid job records also stop the entire snapshot before job data is applied; bad
-   records are never silently skipped. A successful zero-job response still needs
-   manual confirmation because it may indicate an upstream problem.
+   HTTP errors, invalid JSON, malformed response structures, and invalid job
+   records stop the entire snapshot before job data is applied. A quarantined
+   empty snapshot leaves existing jobs unchanged while it awaits the next fetch.
 
    After confirming that a specific board truly has no jobs, allow an empty snapshot
    for that single company explicitly:
@@ -375,9 +379,10 @@ updated backend suppresses new-board alerts during the first accepted sync.
    uv run python -m app.main --source <greenhouse_or_lever> <board_token> "Company name" --allow-empty-snapshot
    ```
 
-   This can deactivate all jobs in that board's source scope. The flag is rejected
-   with `--all`, `--schedule`, and `--stats`; scheduled and batch runs always keep
-   empty-snapshot protection enabled. Single-company commands exit nonzero on failure.
+   This can deactivate all jobs in that board's source scope immediately. The
+   flag is rejected with `--all`, `--schedule`, and `--stats`. Scheduled and batch
+   runs use automatic confirmation. Single-company commands exit nonzero if the
+   snapshot is quarantined or rejected.
 
    By default the scraper targets `http://localhost:8001` and uses the matching local
    development service key. Set `JOBELLER_API_URL` to point it elsewhere and
@@ -511,10 +516,10 @@ before rolling out this change.
   requests are rejected with `422` before any write. PostgreSQL atomically upserts
   jobs and serializes each source scope. A snapshot older than the latest accepted
   snapshot returns `409`, so a delayed run cannot overwrite newer data. Jobs absent
-  from the same source scope are marked inactive. Empty `jobs` arrays return `422`
-  without changing jobs or the latest snapshot time unless the request explicitly
-  includes the boolean `allow_empty_snapshot: true`. This override retains service
-  authentication, per-scope locking, and stale-snapshot rejection. Requires
+  from the same source scope are marked inactive. A complete empty snapshot
+  follows the confirmation rules above. The boolean `allow_empty_snapshot: true`
+  allows a manually verified empty snapshot to apply immediately. This override
+  retains service authentication, per-scope locking, and stale-snapshot rejection. Requires
   `Authorization: Bearer <SCRAPER_API_KEY>`.
   Requests must also include the fetch evidence described above; deploy the updated
   backend and scraper together after running `alembic upgrade head` (migration

@@ -242,7 +242,13 @@ async def sync_snapshot(payload: JobSyncRequest, db: AsyncSession) -> JobSyncRes
         interval = state.confirmation_interval_seconds or settings.sync_confirmation_interval_seconds
         drop_ratio = max(0, baseline - len(incoming_ids)) / baseline if baseline else 0
         missing_ratio = len(active_ids - incoming_ids) / len(active_ids) if active_ids else 0
-        suspicious = bool(payload.jobs) and max(drop_ratio, missing_ratio) > threshold
+        if incoming_ids:
+            suspicious = max(drop_ratio, missing_ratio) > threshold
+        else:
+            # Confirm zero before closing jobs or establishing a new baseline.
+            suspicious = not payload.allow_empty_snapshot and (
+                bool(active_ids) or state.latest_snapshot_at is None or state.suspended_at is not None
+            )
         confirmed = False
         if suspicious:
             candidate = await db.get(JobSnapshot, state.candidate_id) if state.candidate_id else None
@@ -267,10 +273,12 @@ async def sync_snapshot(payload: JobSyncRequest, db: AsyncSession) -> JobSyncRes
                 state.candidate_id = snapshot_id
                 state.candidate_first_seen_at = first_seen
                 state.candidate_first_snapshot_at = first_snapshot
-                reason = (
+                summary = (
                     f"Suspicious snapshot: baseline={baseline}, received={len(incoming_ids)}, "
-                    f"drop={drop_ratio:.1%}, missing={missing_ratio:.1%}; awaiting independent confirmation"
+                    f"drop={drop_ratio:.1%}, missing={missing_ratio:.1%}"
+                    if incoming_ids else "Empty snapshot"
                 )
+                reason = f"{summary}; awaiting independent confirmation"
                 result = JobSyncResult(status="quarantined", snapshot_id=snapshot_id, reason=reason,
                                        created=0, updated=0, deactivated=0)
         else:

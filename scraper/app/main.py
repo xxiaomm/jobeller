@@ -35,11 +35,6 @@ def run(
         payload.update(raw_count=raw_jobs.raw_count, http_status=raw_jobs.http_status,
                        response_hash=raw_jobs.response_hash)
         jobs = [adapter.to_job_payload(raw_job, company_name, board_token) for raw_job in raw_jobs]
-        if not jobs and not allow_empty_snapshot:
-            raise ValueError(
-                "Empty snapshot blocked; existing jobs are unchanged. "
-                "After confirming the board has no jobs, rerun this company with --allow-empty-snapshot."
-            )
         payload.update(jobs=jobs, snapshot_complete=True)
     except Exception as exc:
         # Failure evidence resets any pending confirmation without applying job data.

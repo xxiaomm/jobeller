@@ -202,17 +202,19 @@ async def test_scopes_remain_isolated_and_scope_policy_can_override_default(clie
     assert (await client.get("/api/jobs")).json()["total"] == 103
 
 
-async def test_empty_remains_manual_and_old_snapshots_cannot_bypass_quarantine(client, sync_clock):
+async def test_manually_approved_empty_can_close_jobs_and_old_snapshots_cannot_bypass_quarantine(client, sync_clock):
     await submit(client, request(sync_clock, range(100)))
     old = request(sync_clock, range(100))
     sync_clock.current += timedelta(hours=1)
     await submit(client, request(sync_clock, range(3)), "quarantined")
     assert (await client.post("/api/jobs/sync", json=old, headers=SERVICE_HEADERS)).status_code == 409
-    empty = request(sync_clock, [])
-    assert (await client.post("/api/jobs/sync", json=empty, headers=SERVICE_HEADERS)).status_code == 422
-    empty["allow_empty_snapshot"] = True
-    result = await submit(client, empty)
-    assert result["deactivated"] == 100
+    empty = await submit(client, request(sync_clock, []), "quarantined")
+    assert (await client.get("/api/jobs")).json()["total"] == 100
+    async with db_context() as db:
+        result = await approve_snapshot(empty["snapshot_id"], "Verified board is empty", db)
+        assert result.deactivated == 100
+        record = await db.get(JobSnapshot, empty["snapshot_id"])
+        assert record.approval_reason == "Verified board is empty"
 
 
 async def test_first_incomplete_fetch_can_be_followed_by_first_complete_fetch(client, sync_clock):
@@ -220,6 +222,17 @@ async def test_first_incomplete_fetch_can_be_followed_by_first_complete_fetch(cl
                                  response_hash=None, scrape_error="offline"), "rejected")
     sync_clock.current += timedelta(hours=1)
     await submit(client, request(sync_clock, range(3)))
+
+
+async def test_new_board_establishes_an_empty_baseline_only_after_confirmation(client, sync_clock):
+    await submit(client, request(sync_clock, []), "quarantined")
+    async with db_context() as db:
+        state = await db.get(JobSyncState, ("test", "acme"))
+        assert state.latest_snapshot_at is None
+    sync_clock.current += timedelta(hours=1)
+    await submit(client, request(sync_clock, []))
+    sync_clock.current += timedelta(minutes=1)
+    await submit(client, request(sync_clock, []))
 
 
 async def test_expired_candidate_cannot_be_manually_approved(client, sync_clock):

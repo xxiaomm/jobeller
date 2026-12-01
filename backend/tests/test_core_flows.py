@@ -443,8 +443,8 @@ async def test_stale_snapshot_cannot_overwrite_newer_snapshot(client: AsyncClien
     ] == "Software Engineer"
 
 
-@pytest.mark.parametrize("allow", [None, False, "true", 1])
-async def test_empty_snapshot_requires_explicit_boolean_and_does_not_advance_state(
+@pytest.mark.parametrize("allow", [None, "true", 1])
+async def test_empty_snapshot_rejects_nonboolean_override_without_advancing_state(
     client: AsyncClient, allow,
 ) -> None:
     snapshot = {
@@ -453,9 +453,7 @@ async def test_empty_snapshot_requires_explicit_boolean_and_does_not_advance_sta
     }
     assert (await client.post("/api/jobs/sync", json=complete_snapshot(snapshot), headers=SERVICE_HEADERS)).status_code == 200
     before = (await client.get("/api/jobs")).json()
-    empty = {**snapshot, "snapshot_at": "2026-09-29T12:10:00Z", "jobs": []}
-    if allow is not None:
-        empty["allow_empty_snapshot"] = allow
+    empty = {**snapshot, "snapshot_at": "2026-09-29T12:10:00Z", "jobs": [], "allow_empty_snapshot": allow}
     rejected = await client.post("/api/jobs/sync", json=complete_snapshot(empty), headers=SERVICE_HEADERS)
     assert rejected.status_code == 422
     assert (await client.get("/api/jobs")).json() == before

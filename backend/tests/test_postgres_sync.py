@@ -71,6 +71,74 @@ async def apply(factory, payload):
         return await sync_snapshot(JobSyncRequest.model_validate(payload), db)
 
 
+async def test_postgres_empty_requires_distinct_fetches_one_cycle_apart(pg_db, sync_clock):
+    factory, _ = pg_db
+    await apply(factory, request(sync_clock, [1, 2]))
+    await apply(factory, request(sync_clock, [3], scope="other"))
+    sync_clock.current += timedelta(minutes=1)
+    first = request(sync_clock, [])
+    pending = await apply(factory, first)
+    assert pending.status == "quarantined" and pending.deactivated == 0
+    assert pending.reason == "Empty snapshot; awaiting independent confirmation"
+
+    sync_clock.current += timedelta(minutes=30)
+    assert await apply(factory, first) == pending
+    early = request(sync_clock, [])
+    early_result = await apply(factory, early)
+    assert early_result.status == "quarantined" and early_result.deactivated == 0
+
+    sync_clock.current += timedelta(minutes=30)
+    assert await apply(factory, early) == early_result
+    same_fetch_time = await apply(factory, request(sync_clock, [], snapshot_at=early["snapshot_at"]))
+    assert same_fetch_time.status == "quarantined" and same_fetch_time.deactivated == 0
+    async with factory() as db:
+        assert set(await db.scalars(select(Job.external_id).where(Job.is_active.is_(True)))) == {"1", "2", "3"}
+        state = await db.get(JobSyncState, ("test", "acme"))
+        assert state.baseline_count == 2
+        assert state.latest_snapshot_at < state.candidate_first_snapshot_at
+
+    final = request(sync_clock, [])
+    applied = await apply(factory, final)
+    assert applied.status == "applied" and applied.deactivated == 2
+    assert await apply(factory, final) == applied
+    async with factory() as db:
+        assert set(await db.scalars(select(Job.external_id).where(Job.is_active.is_(True)))) == {"3"}
+        state = await db.get(JobSyncState, ("test", "acme"))
+        assert state.candidate_id is None and state.baseline_count == 0
+
+
+@pytest.mark.parametrize("interruption", ["failed fetch", "nonempty recovery"])
+async def test_postgres_empty_confirmation_resets_after_an_interruption(pg_db, sync_clock, interruption):
+    factory, _ = pg_db
+    await apply(factory, request(sync_clock, [1, 2]))
+    sync_clock.current += timedelta(minutes=1)
+    first = await apply(factory, request(sync_clock, []))
+    assert first.status == "quarantined"
+    sync_clock.current += timedelta(minutes=30)
+    if interruption == "failed fetch":
+        reset = await apply(factory, request(
+            sync_clock, [], snapshot_complete=False, http_status=503, response_hash=None, scrape_error="unavailable",
+        ))
+        assert reset.status == "rejected"
+    else:
+        reset = await apply(factory, request(sync_clock, [1, 2]))
+        assert reset.status == "applied"
+    async with factory() as db:
+        state = await db.get(JobSyncState, ("test", "acme"))
+        assert state.candidate_id is None
+        assert (await db.get(JobSnapshot, first.snapshot_id)).status == "superseded"
+
+    # A full hour has elapsed since the old candidate, but this starts a new pair.
+    sync_clock.current += timedelta(minutes=30)
+    pending = await apply(factory, request(sync_clock, []))
+    assert pending.status == "quarantined" and pending.deactivated == 0
+    async with factory() as db:
+        assert await db.scalar(select(func.count()).select_from(Job).where(Job.is_active.is_(True))) == 2
+    sync_clock.current += timedelta(hours=1)
+    applied = await apply(factory, request(sync_clock, []))
+    assert applied.status == "applied" and applied.deactivated == 2
+
+
 @pytest_asyncio.fixture
 async def bulk_sync_factory(pg_db, sync_clock, monkeypatch):
     factory, _ = pg_db

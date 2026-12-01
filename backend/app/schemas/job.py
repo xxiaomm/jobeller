@@ -154,11 +154,6 @@ class JobSyncRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_snapshot(self) -> "JobSyncRequest":
-        if self.snapshot_complete and not self.jobs and not self.allow_empty_snapshot:
-            raise ValueError(
-                "Empty snapshot rejected; existing jobs are unchanged. "
-                "Set allow_empty_snapshot=true only after confirming the board has no jobs."
-            )
         external_ids: set[str] = set()
         for job in self.jobs:
             if job.source != self.source:
